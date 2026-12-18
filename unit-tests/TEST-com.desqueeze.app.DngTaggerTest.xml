@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.desqueeze.app.DngTaggerTest" tests="6" skipped="0" failures="0" errors="0" timestamp="2026-12-18T18:55:32" hostname="runnervmee2he" time="0.099">
+  <properties/>
+  <testcase name="readsRawSizeAndOrientation" classname="com.desqueeze.app.DngTaggerTest" time="0.027"/>
+  <testcase name="refusesPlainTiffAndJpeg" classname="com.desqueeze.app.DngTaggerTest" time="0.026"/>
+  <testcase name="addsDefaultScaleToTheRawImageAndKeepsTheRest" classname="com.desqueeze.app.DngTaggerTest" time="0.007"/>
+  <testcase name="newPreviewReplacesTheSmallOneAndKeepsTheRaw" classname="com.desqueeze.app.DngTaggerTest" time="0.034"/>
+  <testcase name="replacesAnExistingScale" classname="com.desqueeze.app.DngTaggerTest" time="0.002"/>
+  <testcase name="edgeCropBecomesTheDefaultCrop" classname="com.desqueeze.app.DngTaggerTest" time="0.002"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.desqueeze.app.ScopeMathTest" tests="14" skipped="0" failures="0" errors="0" timestamp="2026-12-18T18:55:33" hostname="runnervmee2he" time="0.044">
+  <properties/>
+  <testcase name="rampStats" classname="com.desqueeze.app.ScopeMathTest" time="0.003"/>
+  <testcase name="falseColorKeepsGreyOutsideTheZones" classname="com.desqueeze.app.ScopeMathTest" time="0.004"/>
+  <testcase name="vectorscopeGeometry" classname="com.desqueeze.app.ScopeMathTest" time="0.006"/>
+  <testcase name="vectorscopeTintIsWarmWhiteAtTheCentreAndRedTowardsRed" classname="com.desqueeze.app.ScopeMathTest" time="0.005"/>
+  <testcase name="fineHistogramHas256BinsAndPeaksAtTheRightLevel" classname="com.desqueeze.app.ScopeMathTest" time="0.001"/>
+  <testcase name="waveformCountsMatchPixelCountAndPlacement" classname="com.desqueeze.app.ScopeMathTest" time="0.0"/>
+  <testcase name="phosphorKeepsSparseDetailVisibleAndNeverExceedsOne" classname="com.desqueeze.app.ScopeMathTest" time="0.0"/>
+  <testcase name="rgbHistogramSeparatesChannels" classname="com.desqueeze.app.ScopeMathTest" time="0.001"/>
+  <testcase name="falseColorZones" classname="com.desqueeze.app.ScopeMathTest" time="0.0"/>
+  <testcase name="paradeShowsEachChannel" classname="com.desqueeze.app.ScopeMathTest" time="0.0"/>
+  <testcase name="waveformRisesWithBrightness" classname="com.desqueeze.app.ScopeMathTest" time="0.001"/>
+  <testcase name="blackAndWhite" classname="com.desqueeze.app.ScopeMathTest" time="0.0"/>
+  <testcase name="reusedArraysGiveTheSameResult" classname="com.desqueeze.app.ScopeMathTest" time="0.001"/>
+  <testcase name="selectFindsThePercentileWithoutSorting" classname="com.desqueeze.app.ScopeMathTest" time="0.021"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

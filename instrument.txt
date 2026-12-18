@@ -1,0 +1,8 @@
+
+com.desqueeze.app.ReviewShots:....
+
+Time: 34.57
+
+OK (4 tests)
+
+

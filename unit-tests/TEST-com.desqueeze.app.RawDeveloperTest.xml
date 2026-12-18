@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.desqueeze.app.RawDeveloperTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-12-18T18:55:33" hostname="runnervmee2he" time="0.042">
+  <properties/>
+  <testcase name="packedBitsUnpackMostSignificantFirst" classname="com.desqueeze.app.RawDeveloperTest" time="0.003"/>
+  <testcase name="losslessJpegMatchesUncompressed" classname="com.desqueeze.app.RawDeveloperTest" time="0.028"/>
+  <testcase name="whiteBalanceAndColours" classname="com.desqueeze.app.RawDeveloperTest" time="0.008"/>
+  <testcase name="halfSizeKeepsShapeAndColour" classname="com.desqueeze.app.RawDeveloperTest" time="0.002"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

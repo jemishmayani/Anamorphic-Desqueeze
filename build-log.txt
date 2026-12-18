@@ -1,0 +1,175 @@
+
+Welcome to Gradle 8.11.1!
+
+Here are the highlights of this release:
+ - Parallel load and store for Configuration Cache
+ - Java compilation errors at the end of the build output
+ - Consolidated report for warnings and deprecations
+
+For more details see https://docs.gradle.org/8.11.1/release-notes.html
+
+Starting a Gradle Daemon (subsequent builds will be faster)
+> Task :app:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preGithubDebugBuild UP-TO-DATE
+> Task :app:generateGithubDebugBuildConfig
+> Task :app:generateGithubDebugResValues
+> Task :app:checkGithubDebugAarMetadata
+> Task :app:mapGithubDebugSourceSetPaths
+> Task :app:generateGithubDebugResources
+> Task :app:packageGithubDebugResources
+> Task :app:mergeGithubDebugResources
+> Task :app:createGithubDebugCompatibleScreenManifests
+> Task :app:extractDeepLinksGithubDebug
+> Task :app:parseGithubDebugLocalResources
+> Task :app:processGithubDebugMainManifest
+> Task :app:processGithubDebugManifest
+> Task :app:processGithubDebugManifestForPackage
+> Task :app:javaPreCompileGithubDebug
+> Task :app:preGithubDebugUnitTestBuild UP-TO-DATE
+> Task :app:preGithubReleaseBuild UP-TO-DATE
+> Task :app:javaPreCompileGithubDebugUnitTest
+> Task :app:mergeGithubReleaseJniLibFolders
+> Task :app:mergeGithubReleaseNativeLibs
+> Task :app:processGithubDebugResources
+> Task :app:buildKotlinToolingMetadata
+
+> Task :app:stripGithubReleaseDebugSymbols
+Unable to strip the following libraries, packaging them as they are: libandroidx.graphics.path.so.
+
+> Task :app:generateGithubReleaseBuildConfig
+> Task :app:extractGithubReleaseNativeSymbolTables
+> Task :app:checkGithubReleaseAarMetadata
+> Task :app:mergeGithubReleaseNativeDebugMetadata NO-SOURCE
+> Task :app:generateGithubReleaseResValues
+> Task :app:checkGithubReleaseDuplicateClasses
+> Task :app:mapGithubReleaseSourceSetPaths
+> Task :app:generateGithubReleaseResources
+> Task :app:packageGithubReleaseResources
+> Task :app:createGithubReleaseCompatibleScreenManifests
+> Task :app:extractDeepLinksGithubRelease
+> Task :app:processGithubReleaseMainManifest
+> Task :app:processGithubReleaseManifest
+> Task :app:processGithubReleaseManifestForPackage
+> Task :app:parseGithubReleaseLocalResources
+> Task :app:javaPreCompileGithubRelease
+> Task :app:mergeGithubReleaseArtProfile
+> Task :app:extractProguardFiles
+> Task :app:mergeGithubReleaseStartupProfile
+> Task :app:mergeGithubReleaseShaders
+> Task :app:compileGithubReleaseShaders NO-SOURCE
+> Task :app:generateGithubReleaseAssets UP-TO-DATE
+> Task :app:mergeGithubReleaseAssets
+> Task :app:compressGithubReleaseAssets
+> Task :app:extractGithubReleaseVersionControlInfo
+> Task :app:collectGithubReleaseDependencies
+> Task :app:mergeGithubReleaseResources
+> Task :app:sdkGithubReleaseDependencyData
+> Task :app:validateSigningGithubRelease
+> Task :app:writeGithubReleaseAppMetadata
+> Task :app:writeGithubReleaseSigningConfigVersions
+> Task :app:mergeGithubDebugNativeDebugMetadata NO-SOURCE
+> Task :app:mergeGithubDebugShaders
+> Task :app:compileGithubDebugShaders NO-SOURCE
+> Task :app:generateGithubDebugAssets UP-TO-DATE
+> Task :app:mergeGithubDebugAssets
+> Task :app:compressGithubDebugAssets
+> Task :app:desugarGithubDebugFileDependencies
+> Task :app:mergeGithubDebugJniLibFolders
+> Task :app:checkGithubDebugDuplicateClasses
+> Task :app:mergeGithubDebugNativeLibs
+> Task :app:compileGithubDebugKotlin
+> Task :app:processGithubReleaseResources
+> Task :app:mergeExtDexGithubDebug
+> Task :app:mergeLibDexGithubDebug
+
+> Task :app:stripGithubDebugDebugSymbols
+Unable to strip the following libraries, packaging them as they are: libandroidx.graphics.path.so.
+
+> Task :app:validateSigningGithubDebug
+> Task :app:writeGithubDebugAppMetadata
+> Task :app:writeGithubDebugSigningConfigVersions
+> Task :app:preGithubDebugAndroidTestBuild SKIPPED
+> Task :app:processGithubDebugAndroidTestManifest
+> Task :app:generateGithubDebugAndroidTestBuildConfig
+> Task :app:generateGithubDebugAndroidTestResValues
+> Task :app:checkGithubDebugAndroidTestAarMetadata
+> Task :app:mapGithubDebugAndroidTestSourceSetPaths
+> Task :app:generateGithubDebugAndroidTestResources
+> Task :app:javaPreCompileGithubDebugAndroidTest
+> Task :app:mergeGithubDebugAndroidTestShaders
+> Task :app:compileGithubDebugAndroidTestShaders NO-SOURCE
+> Task :app:generateGithubDebugAndroidTestAssets UP-TO-DATE
+> Task :app:mergeGithubDebugAndroidTestResources
+> Task :app:mergeGithubDebugAndroidTestAssets
+> Task :app:compressGithubDebugAndroidTestAssets
+> Task :app:processGithubDebugAndroidTestResources
+> Task :app:checkGithubDebugAndroidTestDuplicateClasses
+> Task :app:desugarGithubDebugAndroidTestFileDependencies
+
+> Task :app:compileGithubDebugKotlin
+w: file:///home/runner/work/Anamorphic-Desqueeze/Anamorphic-Desqueeze/app/src/main/java/com/desqueeze/app/ExportService.kt:186:37 Condition is always 'true'.
+w: file:///home/runner/work/Anamorphic-Desqueeze/Anamorphic-Desqueeze/app/src/main/java/com/desqueeze/app/LutManager.kt:115:60 'val id: Long' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/Anamorphic-Desqueeze/Anamorphic-Desqueeze/app/src/main/java/com/desqueeze/app/MainActivity.kt:393:39 'val Icons.Filled.ArrowBack: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Filled.ArrowBack.
+w: file:///home/runner/work/Anamorphic-Desqueeze/Anamorphic-Desqueeze/app/src/main/java/com/desqueeze/app/PreviewPlayer.kt:299:51 Condition is always 'true'.
+
+> Task :app:mergeExtDexGithubDebugAndroidTest
+> Task :app:compileGithubReleaseKotlin
+> Task :app:compileGithubDebugJavaWithJavac
+> Task :app:processGithubDebugJavaRes
+> Task :app:bundleGithubDebugClassesToCompileJar
+> Task :app:bundleGithubDebugClassesToRuntimeJar
+
+> Task :app:compileGithubReleaseKotlin
+w: file:///home/runner/work/Anamorphic-Desqueeze/Anamorphic-Desqueeze/app/src/main/java/com/desqueeze/app/ExportService.kt:186:37 Condition is always 'true'.
+w: file:///home/runner/work/Anamorphic-Desqueeze/Anamorphic-Desqueeze/app/src/main/java/com/desqueeze/app/LutManager.kt:115:60 'val id: Long' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/Anamorphic-Desqueeze/Anamorphic-Desqueeze/app/src/main/java/com/desqueeze/app/MainActivity.kt:393:39 'val Icons.Filled.ArrowBack: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Filled.ArrowBack.
+w: file:///home/runner/work/Anamorphic-Desqueeze/Anamorphic-Desqueeze/app/src/main/java/com/desqueeze/app/PreviewPlayer.kt:299:51 Condition is always 'true'.
+
+> Task :app:dexBuilderGithubDebug
+> Task :app:compileGithubReleaseJavaWithJavac
+> Task :app:mergeGithubReleaseGeneratedProguardFiles
+> Task :app:processGithubReleaseJavaRes
+> Task :app:compileGithubDebugUnitTestKotlin
+> Task :app:compileGithubDebugUnitTestJavaWithJavac NO-SOURCE
+> Task :app:processGithubDebugUnitTestJavaRes
+> Task :app:expandGithubReleaseArtProfileWildcards
+> Task :app:mergeGithubReleaseJavaResource
+> Task :app:testGithubDebugUnitTest
+> Task :app:generateGithubReleaseLintVitalReportModel
+> Task :app:mergeGithubDebugGlobalSynthetics
+> Task :app:mergeGithubDebugJavaResource
+> Task :app:mergeProjectDexGithubDebug
+> Task :app:packageGithubDebug
+> Task :app:createGithubDebugApkListingFileRedirect
+> Task :app:assembleGithubDebug
+> Task :app:mergeLibDexGithubDebugAndroidTest
+> Task :app:mergeGithubDebugAndroidTestJniLibFolders
+> Task :app:mergeGithubDebugAndroidTestNativeLibs NO-SOURCE
+> Task :app:stripGithubDebugAndroidTestDebugSymbols NO-SOURCE
+> Task :app:validateSigningGithubDebugAndroidTest
+> Task :app:writeGithubDebugAndroidTestSigningConfigVersions
+> Task :app:compileGithubDebugAndroidTestKotlin
+> Task :app:compileGithubDebugAndroidTestJavaWithJavac
+> Task :app:dexBuilderGithubDebugAndroidTest
+> Task :app:mergeGithubDebugAndroidTestGlobalSynthetics
+> Task :app:processGithubDebugAndroidTestJavaRes
+> Task :app:mergeProjectDexGithubDebugAndroidTest
+> Task :app:mergeGithubDebugAndroidTestJavaResource
+> Task :app:packageGithubDebugAndroidTest
+> Task :app:createGithubDebugAndroidTestApkListingFileRedirect
+> Task :app:assembleGithubDebugAndroidTest
+> Task :app:minifyGithubReleaseWithR8
+> Task :app:lintVitalAnalyzeGithubRelease
+> Task :app:lintVitalReportGithubRelease
+> Task :app:lintVitalGithubRelease
+> Task :app:convertShrunkResourcesToBinaryGithubRelease
+> Task :app:optimizeGithubReleaseResources
+> Task :app:compileGithubReleaseArtProfile
+> Task :app:packageGithubRelease
+> Task :app:createGithubReleaseApkListingFileRedirect
+> Task :app:assembleGithubRelease
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run-1797619922655.json
+
+BUILD SUCCESSFUL in 5m 48s
+120 actionable tasks: 120 executed

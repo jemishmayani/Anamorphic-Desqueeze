@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.desqueeze.app.GammaClassifierTest" tests="19" skipped="0" failures="0" errors="0" timestamp="2026-12-18T18:55:32" hostname="runnervmee2he" time="0.492">
+  <properties/>
+  <testcase name="darkNightSceneWithRealBlacks_notLog" classname="com.desqueeze.app.GammaClassifierTest" time="0.031"/>
+  <testcase name="youtubeDownloadTitledVlog_isNotVLog" classname="com.desqueeze.app.GammaClassifierTest" time="0.137"/>
+  <testcase name="djiFileWithoutProfile_hasNoHints" classname="com.desqueeze.app.GammaClassifierTest" time="0.032"/>
+  <testcase name="djiDLogWithoutProfileMetadata_isLikelyNeverConfirmed" classname="com.desqueeze.app.GammaClassifierTest" time="0.055"/>
+  <testcase name="djiDLogM_confirmedByCameraXml" classname="com.desqueeze.app.GammaClassifierTest" time="0.047"/>
+  <testcase name="hlg_confirmedByTransfer" classname="com.desqueeze.app.GammaClassifierTest" time="0.035"/>
+  <testcase name="djiDLog_confirmedByGammaKey" classname="com.desqueeze.app.GammaClassifierTest" time="0.008"/>
+  <testcase name="gradedUploadMentioningSLog3_pixelsWin" classname="com.desqueeze.app.GammaClassifierTest" time="0.024"/>
+  <testcase name="flatPictureWithoutAnyHints_isOnlyPossible" classname="com.desqueeze.app.GammaClassifierTest" time="0.021"/>
+  <testcase name="normalRec709" classname="com.desqueeze.app.GammaClassifierTest" time="0.014"/>
+  <testcase name="lutAdviceOnlyForConfirmedLog" classname="com.desqueeze.app.GammaClassifierTest" time="0.014"/>
+  <testcase name="freeTextAndFlatPicture_isLikelyNotConfirmed" classname="com.desqueeze.app.GammaClassifierTest" time="0.013"/>
+  <testcase name="animationAndScreenRecording_neverLog" classname="com.desqueeze.app.GammaClassifierTest" time="0.022"/>
+  <testcase name="dolbyVision_confirmed" classname="com.desqueeze.app.GammaClassifierTest" time="0.001"/>
+  <testcase name="samplingNeverUsesTheIntroOrTheFirstFrame" classname="com.desqueeze.app.GammaClassifierTest" time="0.0"/>
+  <testcase name="structuredValuesAcceptCompactSpellingsButFreeTextDoesNot" classname="com.desqueeze.app.GammaClassifierTest" time="0.001"/>
+  <testcase name="rec709WithGrayIntro_neverLog" classname="com.desqueeze.app.GammaClassifierTest" time="0.011"/>
+  <testcase name="blackAndTitleCardIntro_excluded" classname="com.desqueeze.app.GammaClassifierTest" time="0.009"/>
+  <testcase name="pqHdr10_confirmedByTransfer" classname="com.desqueeze.app.GammaClassifierTest" time="0.008"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
