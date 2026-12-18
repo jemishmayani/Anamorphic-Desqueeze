@@ -1,6 +1,7 @@
 name: Build APK
 on:
   push:
+    branches-ignore: ['review/**']  # TEMP-REVIEW
     # Tag pushes (releases) always build; documentation-only commits don't.
     paths-ignore: ['**.md', 'docs/**', '.github/ISSUE_TEMPLATE/**', '.github/FUNDING.yml', 'LICENSE']
   pull_request:

@@ -19,6 +19,7 @@ android {
         targetSdk = 36       // Google Play requirement from 31 Aug 2026
         versionCode = 45
         versionName = "1.44"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" // TEMP-REVIEW
     }
     signingConfigs {
         if (hasReleaseKey) create("release") {
@@ -58,6 +59,11 @@ android {
 }
 dependencies {
     testImplementation("junit:junit:4.13.2")
+    androidTestImplementation(platform("androidx.compose:compose-bom:2024.12.01")) // TEMP-REVIEW
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4") // TEMP-REVIEW
+    debugImplementation("androidx.compose.ui:ui-test-manifest") // TEMP-REVIEW
+    androidTestImplementation("androidx.test:runner:1.6.2") // TEMP-REVIEW
+    androidTestImplementation("androidx.test.ext:junit:1.2.1") // TEMP-REVIEW
     val media3 = "1.4.1"
     implementation("androidx.media3:media3-transformer:$media3")
     implementation("androidx.media3:media3-effect:$media3")
