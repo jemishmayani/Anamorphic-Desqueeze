@@ -54,7 +54,10 @@ object ExportController {
                     val j = st.jobFor(vid)
                     val main = android.os.Handler(android.os.Looper.getMainLooper())
                     // Progress only moves forward, and updates from an earlier run (or an earlier clip) are dropped.
-                    val prog: (Int) -> Unit = { p -> main.post {
+                    // Only a new whole percent reaches the main thread: a Lossless trim reports every video frame,
+                    // which used to queue thousands of updates per second on the UI thread.
+                    val lastSent = java.util.concurrent.atomic.AtomicInteger(-1)
+                    val prog: (Int) -> Unit = { p0 -> val p = p0.coerceIn(0, 100); if (lastSent.getAndSet(p) != p) main.post {
                         if (st.runId == rid && st.busy) {
                             if (i < st.runs.size && st.runs[i].state == RunState.RUNNING && p > st.runs[i].pct)
                                 st.runs[i] = st.runs[i].copy(pct = p.coerceIn(0, 100))
@@ -81,6 +84,7 @@ object ExportController {
                             val before = st.status
                             st.status = "Clip $num was interrupted by another app; retrying"
                             if (i < st.runs.size) st.runs[i] = st.runs[i].copy(pct = 0, note = "Retrying")
+                            lastSent.set(-1)
                             delay(wait)
                             st.status = before
                             if (t == tries - 1) Diag.step("Clip #$num: last try, fallbacks allowed")
@@ -126,6 +130,9 @@ object ExportController {
 class ExportService : Service() {
     private var wake: PowerManager.WakeLock? = null
     private var watcher: Job? = null
+    /** What this service kept alive, so the "finished" notification is about the right thing. */
+    private var ranVideos = false
+    private var ranPhotos = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -149,7 +156,15 @@ class ExportService : Service() {
         watcher?.cancel()
         watcher = ExportController.scope.launch {
             val nm = getSystemService(NotificationManager::class.java)
-            while (st != null && (st.busy || st.photoBusy)) { nm.notify(ID, progress(st)); delay(1000) }
+            var shown: String? = null
+            while (st != null && (st.busy || st.photoBusy)) {
+                if (st.busy) ranVideos = true
+                if (st.photoBusy) ranPhotos = true
+                // Re-post only when the title or percent changed (it was rebuilt and re-sent every second).
+                val key = progressKey(st)
+                if (key != shown) { shown = key; nm.notify(ID, progress(st)) }
+                delay(1000)
+            }
             finish(cancelled = false)
         }
         return START_NOT_STICKY
@@ -166,19 +181,21 @@ class ExportService : Service() {
         val st = ExportController.state
         val nm = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= 24) stopForeground(STOP_FOREGROUND_REMOVE) else @Suppress("DEPRECATION") stopForeground(true)
-        val photos = st != null && !st.busy && st.photoRuns.isNotEmpty() && st.photoRuns.none { it.state == RunState.RUNNING || it.state == RunState.WAITING } && st.results.isEmpty()
+        // A cancelled video export used to end with a "Photos saved" notification when photos had been saved earlier.
+        val photos = ranPhotos && st != null && !st.busy && st.photoRuns.isNotEmpty() && st.photoRuns.none { it.state == RunState.RUNNING || it.state == RunState.WAITING } && st.results.isEmpty()
         if (!cancelled && photos && st != null) {
             val ok = st.photoRuns.count { it.state == RunState.DONE }; val bad = st.photoRuns.size - ok
             nm.notify(ID_DONE, base().setContentTitle(if (bad == 0) "Photos saved" else "Photos saved with problems")
                 .setContentText(if (bad == 0) "$ok saved to Pictures" else "$ok saved, $bad failed. Tap for details.")
                 .setSmallIcon(android.R.drawable.stat_sys_download_done).setAutoCancel(true).build())
-        } else if (!cancelled && st != null && st.results.isNotEmpty()) {
+        } else if (!cancelled && ranVideos && st != null && st.results.isNotEmpty()) {
             val ok = st.results.count { it.startsWith("✓") }; val bad = st.results.size - ok
             nm.notify(ID_DONE, base().setContentTitle(if (bad == 0) "Export finished" else "Export finished with problems")
                 .setContentText(if (bad == 0) "$ok saved to Movies" else "$ok saved, $bad failed. Tap for details.")
                 .setSmallIcon(android.R.drawable.stat_sys_download_done).setAutoCancel(true).build())
         }
         wake?.let { if (it.isHeld) it.release() }; wake = null
+        ranVideos = false; ranPhotos = false
         stopSelf()
     }
 
@@ -194,6 +211,11 @@ class ExportService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         return (if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CHANNEL) else @Suppress("DEPRECATION") Notification.Builder(this))
             .setContentIntent(open)
+    }
+
+    private fun progressKey(st: AppState): String {
+        val photo = !st.busy && st.photoBusy
+        return "$photo ${((if (photo) st.photoProgress else st.progress) * 100).toInt()} ${st.status}"
     }
 
     private fun progress(st: AppState?): Notification {

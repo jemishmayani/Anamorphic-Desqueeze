@@ -1346,7 +1346,7 @@ fun ImportProgress(st: AppState) {
     }
 }
 
-/** While exporting: overall progress (never goes backwards) plus one line per clip. */
+/** While exporting: overall progress (never goes backwards) plus one line per clip; drag the grip to see more clips. */
 @Composable
 fun ExportProgressPanel(st: AppState) {
     val c = MaterialTheme.colorScheme
@@ -1354,17 +1354,18 @@ fun ExportProgressPanel(st: AppState) {
     key(st.runId) {
         val p by animateFloatAsState(st.progress, tween(250), label = "progress")
         val done = st.runs.count { it.state == RunState.DONE }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-            Spacer(Modifier.width(10.dp))
-            Text(if (st.runs.size > 1) "Exporting ${st.runs.size} videos · $done done" else "Exporting",
-                style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-            Text("${(p * 100).toInt()}%", style = MaterialTheme.typography.titleSmall.merge(Mono))
+        RunPanel(st, st.runs) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(10.dp))
+                Text(if (st.runs.size > 1) "Exporting ${st.runs.size} videos · $done done" else "Exporting",
+                    style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                Text("${(p * 100).toInt()}%", style = MaterialTheme.typography.titleSmall.merge(Mono))
+            }
+            Spacer(Modifier.height(10.dp))
+            LinearProgressIndicator(progress = { p }, Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)))
+            Spacer(Modifier.height(10.dp))
         }
-        Spacer(Modifier.height(10.dp))
-        LinearProgressIndicator(progress = { p }, Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)))
-        Spacer(Modifier.height(10.dp))
-        RunList(st.runs, maxRows = 3)
         Text("Keeps going in the background; you can lock the phone or use other apps.",
             style = MaterialTheme.typography.labelSmall, color = c.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
         Spacer(Modifier.height(8.dp))
@@ -1380,23 +1381,24 @@ fun ExportDonePanel(st: AppState, done: ExportSummary) {
     val ctx = LocalContext.current
     val good = done.failed == 0
     val tint = if (good) Color(0xFF5BD68A) else Warm
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(36.dp).clip(CircleShape).background(tint.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
-            Icon(if (good) AppIcons.Check else AppIcons.Warn, null, Modifier.size(20.dp), tint = tint)
+    RunPanel(st, st.runs) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(36.dp).clip(CircleShape).background(tint.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
+                Icon(if (good) AppIcons.Check else AppIcons.Warn, null, Modifier.size(20.dp), tint = tint)
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(when {
+                    good && done.ok == 1 -> "Exported"
+                    good -> "Exported ${done.ok} videos"
+                    else -> "${done.ok} exported, ${done.failed} failed"
+                }, style = MaterialTheme.typography.titleMedium)
+                Text(if (done.ok > 0) "Saved to ${done.folder}. Your originals are untouched." else "Nothing was saved. Your originals are untouched.",
+                    style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant)
+            }
         }
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(when {
-                good && done.ok == 1 -> "Exported"
-                good -> "Exported ${done.ok} videos"
-                else -> "${done.ok} exported, ${done.failed} failed"
-            }, style = MaterialTheme.typography.titleMedium)
-            Text(if (done.ok > 0) "Saved to ${done.folder}. Your originals are untouched." else "Nothing was saved. Your originals are untouched.",
-                style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant)
-        }
+        Spacer(Modifier.height(10.dp))
     }
-    Spacer(Modifier.height(10.dp))
-    RunList(st.runs, maxRows = 3)
     Spacer(Modifier.height(10.dp))
     val retry = done.failedUris.filter { u -> st.videos.any { it.uri == u } }.toSet()
     if (retry.isNotEmpty()) {
@@ -1421,37 +1423,3 @@ fun ExportDonePanel(st: AppState, done: ExportSummary) {
     }
 }
 
-/** One line per clip: state icon, name, and percent / size / reason. */
-@Composable
-fun RunList(runs: List<ClipRun>, maxRows: Int) {
-    val c = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxWidth().heightIn(max = (maxRows * 30).dp).verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        runs.forEach { r ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(18.dp), contentAlignment = Alignment.Center) {
-                    when (r.state) {
-                        RunState.WAITING -> Box(Modifier.size(6.dp).clip(CircleShape).background(c.outline))
-                        RunState.RUNNING -> CircularProgressIndicator(progress = { r.pct / 100f }, Modifier.size(16.dp), strokeWidth = 2.dp)
-                        RunState.DONE -> Icon(AppIcons.Check, null, Modifier.size(16.dp), tint = Color(0xFF5BD68A))
-                        RunState.FAILED -> Icon(AppIcons.Cross, null, Modifier.size(14.dp), tint = c.error)
-                    }
-                }
-                Spacer(Modifier.width(8.dp))
-                if (r.num > 0) {
-                    Text("#${r.num}", style = MaterialTheme.typography.labelSmall.merge(Mono), color = c.primary, modifier = Modifier.widthIn(min = 26.dp))
-                    Spacer(Modifier.width(4.dp))
-                }
-                Text(r.name, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    color = if (r.state == RunState.WAITING) c.onSurfaceVariant else c.onSurface)
-                Spacer(Modifier.width(8.dp))
-                Text(when (r.state) {
-                    RunState.WAITING -> r.waitLabel ?: r.method.label
-                    RunState.RUNNING -> if (r.note == "Retrying" && r.pct == 0) "Retrying" else "${r.pct}%"
-                    RunState.DONE -> r.note ?: "Done"
-                    RunState.FAILED -> if (r.note == "Cancelled") "Cancelled" else "Failed"
-                }, style = MaterialTheme.typography.labelSmall.merge(Mono), color = if (r.state == RunState.FAILED) c.error else c.onSurfaceVariant)
-            }
-        }
-    }
-}

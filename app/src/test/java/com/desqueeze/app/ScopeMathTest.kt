@@ -84,4 +84,41 @@ class ScopeMathTest {
         assertEquals(4, h.size); assertEquals(256, h[3].size)
         assertEquals(128, h[3].indices.maxByOrNull { h[3][it] })
     }
+
+    @Test fun selectFindsThePercentileWithoutSorting() {
+        val r = java.util.Random(7)
+        repeat(200) {
+            val n = 1 + r.nextInt(400); val a = IntArray(n) { r.nextInt(60) }; val k = r.nextInt(n)
+            assertEquals(a.sorted()[k], ScopeMath.select(a.copyOf(), k))
+        }
+    }
+
+    @Test fun reusedArraysGiveTheSameResult() {
+        val w = 64; val h = 8
+        val px = IntArray(w * h) { i -> rgb((i * 7) % 256, (i * 13) % 256, (i * 29) % 256) }
+        val buf = IntArray(16 * 32).also { it.fill(99) }               // stale values must be cleared
+        for (ch in -1..2) {
+            val fresh = ScopeMath.waveformCounts(px, w, h, 16, 32, ch)
+            assertEquals(fresh.toList(), ScopeMath.waveformCounts(px, w, h, 16, 32, ch, out = buf).toList())
+            assertEquals(w * h, fresh.sum())
+        }
+        val fc = IntArray(px.size)
+        assertEquals(ScopeMath.falseColor(px).toList(), ScopeMath.falseColor(px, fc).toList())
+    }
+
+    @Test fun falseColorKeepsGreyOutsideTheZones() {
+        val fc = ScopeMath.falseColor(intArrayOf(grey(64), grey(204)))   // 25 and 80 IRE: no zone
+        assertEquals(grey((64 / 255f * 180f).toInt()), fc[0])
+        assertEquals(grey((204 / 255f * 180f).toInt()), fc[1])
+    }
+
+    @Test fun vectorscopeTintIsWarmWhiteAtTheCentreAndRedTowardsRed() {
+        val n = 65; val t = ScopeMath.vectorTint(n)
+        val centre = t[32 * n + 32]
+        assertEquals(0xBF, centre shr 16 and 255); assertEquals(0xE6, centre shr 8 and 255); assertEquals(0xC9, centre and 255)
+        val (cb, cr) = ScopeMath.chroma(1f, 0f, 0f)
+        val x = ((cb + 0.5f) * (n - 1) + 0.5f).toInt(); val y = ((0.5f - cr) * (n - 1) + 0.5f).toInt()
+        val red = t[y * n + x]
+        assertTrue("red target is reddish", (red shr 16 and 255) > (red shr 8 and 255) + 60 && (red shr 16 and 255) > (red and 255) + 40)
+    }
 }

@@ -58,6 +58,9 @@ class AppState(settings: Settings, luts: LutManager) {
     /** Preview / tool panel split in the Frame and Look steps on phones (dragged by the handle between them). */
     var editorSplit by mutableFloatStateOf(settings.editorSplit.coerceIn(EDITOR_SPLIT_MIN, EDITOR_SPLIT_MAX))
     fun saveEditorSplit() { prefs.editorSplit = editorSplit }
+    /** Height of the clip list in the export and photo-save panels (dp), dragged by its grip; kept between exports. */
+    var runListDp by mutableFloatStateOf(settings.runListDp.coerceAtLeast(RUN_LIST_COLLAPSED_DP))
+    fun saveRunListDp() { prefs.runListDp = runListDp }
     /** Re-encode will try the 10-bit pipeline for this clip (10-bit standard/log, HEVC, setting on, encoder present). */
     fun tenBitReencode(v: VideoInfo) = TenBitPipeline.appliesTo(v, prefs)
     /** 10-bit Re-encode is possible at all with the current settings. */

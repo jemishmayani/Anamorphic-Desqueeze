@@ -2,6 +2,22 @@
 
 All notable changes to Anamorphic De-Squeeze. Newest first.
 
+## v1.44 — 2026-12-19
+
+### Changed
+- **The export list can be made taller.** While exporting (or saving photos), drag the grip at the top of the panel, or its title row, upwards to see more clips at once, up to every clip when the screen has room; drag down to make it small again. Tap to switch between small and full. The size you pick is kept for the next export, and the list follows the clip being exported. With four clips or fewer, which all fit already, nothing changes.
+- **More detailed, faster scopes.** Each scope now reads a sharper copy of the picture (about 150 000 pixels instead of about 80 000, shaped like the preview) and updates about 8 times a second while playing instead of 4, while doing less work per update:
+  - Waveform and RGB parade have finer levels (192 instead of 128), with faint lines every 10 IRE.
+  - The vectorscope is finer (256 × 256) and shows each colour in its own hue, warm white near the centre.
+  - The histogram has faint lines every 10% and edge bars that show how much of the picture is crushed (left) or clipped (right).
+  - False color is drawn at a higher resolution over the picture.
+  - The work is kept to about a fifth of one processor core: phones that need longer per update get fewer updates, and a paused picture isn't analysed again until it changes. The arrays and images are reused instead of being made new several times a second.
+
+### Fixed
+- **Lossless exports with a trim flooded the app with progress updates** (one per video frame, thousands a second), which could make the app stutter during the export. Only a new whole percent is passed on now.
+- **Cancelling a video export could post a "Photos saved" notification** when photos had been saved earlier in the same session.
+- The export notification is only updated when its percent or text changes, instead of every second.
+
 ## v1.43 — 2026-11-23
 
 ### Fixed

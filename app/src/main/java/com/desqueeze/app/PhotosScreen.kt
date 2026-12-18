@@ -169,17 +169,18 @@ private fun PhotoProgressPanel(st: AppState) {
     key(st.photoRunId) {
         val p by animateFloatAsState(st.photoProgress, tween(250), label = "photoProgress")
         val done = st.photoRuns.count { it.state == RunState.DONE }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-            Spacer(Modifier.width(10.dp))
-            Text(if (st.photoRuns.size > 1) "Saving ${st.photoRuns.size} photos · $done done" else "Saving photo",
-                style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-            Text("${(p * 100).toInt()}%", style = MaterialTheme.typography.titleSmall.merge(Mono))
+        RunPanel(st, st.photoRuns) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(10.dp))
+                Text(if (st.photoRuns.size > 1) "Saving ${st.photoRuns.size} photos · $done done" else "Saving photo",
+                    style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                Text("${(p * 100).toInt()}%", style = MaterialTheme.typography.titleSmall.merge(Mono))
+            }
+            Spacer(Modifier.height(10.dp))
+            LinearProgressIndicator(progress = { p }, Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)))
+            Spacer(Modifier.height(10.dp))
         }
-        Spacer(Modifier.height(10.dp))
-        LinearProgressIndicator(progress = { p }, Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)))
-        Spacer(Modifier.height(10.dp))
-        RunList(st.photoRuns, maxRows = 3)
         Spacer(Modifier.height(8.dp))
         OutlinedButton(onClick = { st.photoCancel = true }, enabled = !st.photoCancel,
             modifier = Modifier.fillMaxWidth().height(52.dp), shape = androidx.compose.foundation.shape.CircleShape) {

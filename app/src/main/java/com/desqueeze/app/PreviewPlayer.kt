@@ -282,35 +282,35 @@ fun PreviewPlayer(
     val attached = remember { arrayOfNulls<ExoPlayer>(1) }
     var scopeData by remember { mutableStateOf<ScopeData?>(null) }
     val statsCb by rememberUpdatedState(onStats)
+    val frameNow by rememberUpdatedState(frame)
     LaunchedEffect(exposure, texture, player) {
         scopeData = null; statsCb(null)
         val tv = texture ?: return@LaunchedEffect
         if (exposure == Scope.OFF) return@LaunchedEffect
-        while (true) {
-            // 384 px wide (bins divide it evenly, so no striping); false color at 360 for the overlay.
-            val w = if (exposure == Scope.FALSE_COLOR) 360 else 384
-            val h = maxOf(2, (w / frame).toInt())
-            val bmp = try { if (tv.isAvailable) tv.getBitmap(w, h) else null } catch (_: Throwable) { null }
-            if (bmp != null) {
-                val px = IntArray(bmp.width * bmp.height); bmp.getPixels(px, 0, bmp.width, 0, 0, bmp.width, bmp.height)
-                val bw = bmp.width; val bh = bmp.height; bmp.recycle()
-                val d = withContext(Dispatchers.Default) {
-                    ScopeData(
-                        stats = ScopeMath.stats(px),
-                        hist = if (exposure == Scope.HISTOGRAM) ScopeMath.rgbHistogramFine(px) else null,
-                        waveImg = if (exposure == Scope.WAVEFORM)
-                            ScopeRender.density(ScopeMath.waveformCounts(px, bw, bh, bw / 2, 128), bw / 2, 128, 0xFFDDE6F0.toInt()) else null,
-                        paradeImg = if (exposure == Scope.PARADE) listOf(0xFFFF6A6A.toInt(), 0xFF62E592.toInt(), 0xFF6AB4FF.toInt()).mapIndexed { ch, col ->
-                            ScopeRender.density(ScopeMath.waveformCounts(px, bw, bh, bw / 4, 128, ch), bw / 4, 128, col) } else null,
-                        vectorImg = if (exposure == Scope.VECTORSCOPE) ScopeRender.vector(ScopeMath.vectorscope(px, 192), 192) else null,
-                        falseColor = if (exposure == Scope.FALSE_COLOR)
-                            Bitmap.createBitmap(ScopeMath.falseColor(px), bw, bh, Bitmap.Config.ARGB_8888).asImageBitmap() else null,
-                    )
+        // One engine per scope: it keeps its arrays and images between frames instead of allocating new ones each time.
+        val engine = ScopeEngine(exposure)
+        var sample: Bitmap? = null
+        try {
+            while (true) {
+                val (w, h) = ScopeEngine.sampleSize(frameNow, exposure)
+                if (sample == null || sample.width != w || sample.height != h) { sample?.recycle(); sample = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888) }
+                val t0 = android.os.SystemClock.uptimeMillis()
+                // The view can only be read on the main thread; it's copied into the same small bitmap every time.
+                val got = try { tv.isAvailable && tv.getBitmap(sample!!) != null } catch (_: Throwable) { false }
+                var spent = android.os.SystemClock.uptimeMillis() - t0
+                if (got) {
+                    val bmp = sample!!
+                    val t1 = android.os.SystemClock.uptimeMillis()
+                    val d = withContext(Dispatchers.Default) { engine.compute(bmp) }
+                    spent += android.os.SystemClock.uptimeMillis() - t1
+                    // null = same picture as last time (paused): nothing to redraw.
+                    if (d != null) { scopeData = d; statsCb(d.stats) }
                 }
-                scopeData = d; statsCb(d.stats)
+                // About 8 updates a second while playing, slower if this phone needs longer for each one, so the
+                // scopes never take more than about a fifth of a core; a paused picture is only checked for changes.
+                delay(if (player.isPlaying) maxOf(120L, spent * 5) else maxOf(400L, spent * 5))
             }
-            delay(if (player.isPlaying) 250 else 600)
-        }
+        } finally { sample?.recycle() }
     }
 
     // Video above the filmstrip, both scaled to fit the height this preview is given (the editor's
@@ -603,21 +603,110 @@ class ScopeData(
     val falseColor: ImageBitmap? = null,
 )
 
-/** Turns scope densities into images: colour × phosphor brightness, alpha = brightness. */
-private object ScopeRender {
-    fun density(counts: IntArray, cols: Int, rows: Int, argb: Int, columnMajor: Boolean = true): ImageBitmap {
-        val ph = ScopeMath.phosphor(counts)
-        val r = argb shr 16 and 255; val g = argb shr 8 and 255; val b = argb and 255
-        val out = IntArray(cols * rows)
-        for (x in 0 until cols) for (y in 0 until rows) {
-            val v = ph[if (columnMajor) x * rows + y else y * cols + x]
-            if (v > 0f) out[y * cols + x] = ((v * 255).toInt() shl 24) or (r shl 16) or (g shl 8) or b
-        }
-        return Bitmap.createBitmap(out, cols, rows, Bitmap.Config.ARGB_8888).asImageBitmap()
+/**
+ * Works out one scope from a small copy of the picture, a few times a second, off the main thread.
+ * Keeps its arrays and a few images to draw into between frames (no new allocations per update), and
+ * skips the work when the picture hasn't changed since the last update (e.g. while paused).
+ */
+class ScopeEngine(private val scope: Scope) {
+    private var px = IntArray(0)
+    private var counts = IntArray(0)
+    private var counts2 = IntArray(0); private var counts3 = IntArray(0)
+    private var tone = FloatArray(0)
+    private var out = IntArray(0)
+    private val tint by lazy { ScopeMath.vectorTint(VECTOR_N) }
+    private val pools = HashMap<Int, ArrayDeque<Bitmap>>()
+    private var lastHash = 0L
+    private var lastStats: ScopeMath.Stats? = null
+
+    /** Draws into one of three images that take turns, so the one on screen is never the one being written. */
+    private fun image(slot: Int, w: Int, h: Int, pixels: IntArray): ImageBitmap {
+        val q = pools.getOrPut(slot) { ArrayDeque() }
+        var b = if (q.size >= 3) q.removeFirst() else null
+        if (b == null || b.width != w || b.height != h) { b?.recycle(); b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888) }
+        b!!.setPixels(pixels, 0, w, 0, 0, w, h)
+        q.addLast(b)
+        return b.asImageBitmap()
     }
-    fun vector(v: FloatArray, n: Int): ImageBitmap {
-        val out = IntArray(n * n) { i -> val a = v[i]; if (a <= 0f) 0 else (((0.2f + 0.8f * a) * 255).toInt() shl 24) or 0xBFE6C9 }
-        return Bitmap.createBitmap(out, n, n, Bitmap.Config.ARGB_8888).asImageBitmap()
+
+    private fun density(slot: Int, c: IntArray, cols: Int, rows: Int, argb: Int): ImageBitmap {
+        if (tone.size != c.size) tone = FloatArray(c.size)
+        val ph = ScopeMath.phosphor(c, tone)
+        if (out.size != cols * rows) out = IntArray(cols * rows)
+        val o = out
+        val rgb = argb and 0xFFFFFF
+        for (x in 0 until cols) { val base = x * rows; for (y in 0 until rows) {
+            val v = ph[base + y]; o[y * cols + x] = if (v > 0f) ((v * 255).toInt() shl 24) or rgb else 0
+        } }
+        return image(slot, cols, rows, o)
+    }
+
+    /** Returns null when the picture is the same as last time. */
+    fun compute(bmp: Bitmap): ScopeData? {
+        val w = bmp.width; val h = bmp.height; val n = w * h
+        if (px.size != n) px = IntArray(n)
+        val p = px
+        bmp.getPixels(p, 0, w, 0, 0, w, h)
+        // Cheap fingerprint of every 7th pixel: a paused frame is read again but not re-analysed.
+        var hash = 1125899906842597L
+        var i = 0
+        while (i < n) { hash = 31 * hash + p[i]; i += 7 }
+        hash = 31 * hash + w * 131 + h
+        if (hash == lastHash && lastStats != null) return null
+        lastHash = hash
+        // Readings that look the same keep the same object, so the Exposure panel isn't redrawn for nothing.
+        val st = ScopeMath.stats(p).let { new ->
+            val old = lastStats
+            if (old != null && old.p5 == new.p5 && old.p50 == new.p50 && old.p95 == new.p95 &&
+                Math.round(old.clippedPct * 10) == Math.round(new.clippedPct * 10) && Math.round(old.crushedPct * 10) == Math.round(new.crushedPct * 10)) old else new
+        }
+        lastStats = st
+        return when (scope) {
+            Scope.HISTOGRAM -> ScopeData(st, hist = ScopeMath.rgbHistogramFine(p))
+            Scope.WAVEFORM -> {
+                val cols = w / 2
+                if (counts.size != cols * WAVE_ROWS) counts = IntArray(cols * WAVE_ROWS)
+                ScopeData(st, waveImg = density(0, ScopeMath.waveformCounts(p, w, h, cols, WAVE_ROWS, out = counts), cols, WAVE_ROWS, 0xFFDDE6F0.toInt()))
+            }
+            Scope.PARADE -> {
+                val cols = w / 4
+                if (counts.size != cols * WAVE_ROWS) { counts = IntArray(cols * WAVE_ROWS); counts2 = IntArray(cols * WAVE_ROWS); counts3 = IntArray(cols * WAVE_ROWS) }
+                val bufs = arrayOf(counts, counts2, counts3)
+                ScopeData(st, paradeImg = listOf(0xFFFF6A6A.toInt(), 0xFF62E592.toInt(), 0xFF6AB4FF.toInt()).mapIndexed { ch, col ->
+                    density(1 + ch, ScopeMath.waveformCounts(p, w, h, cols, WAVE_ROWS, ch, out = bufs[ch]), cols, WAVE_ROWS, col) })
+            }
+            Scope.VECTORSCOPE -> {
+                val v = ScopeMath.vectorscope(p, VECTOR_N)
+                if (out.size != v.size) out = IntArray(v.size)
+                val t = tint
+                for (k in v.indices) { val a = v[k]; out[k] = if (a <= 0f) 0 else (((0.2f + 0.8f * a) * 255).toInt() shl 24) or t[k] }
+                ScopeData(st, vectorImg = image(4, VECTOR_N, VECTOR_N, out))
+            }
+            Scope.FALSE_COLOR -> {
+                if (out.size != n) out = IntArray(n)
+                ScopeData(st, falseColor = image(5, w, h, ScopeMath.falseColor(p, out)))
+            }
+            Scope.OFF -> ScopeData(st)
+        }
+    }
+
+    companion object {
+        /** Waveform / parade levels: 192 rows, about half an IRE each. */
+        const val WAVE_ROWS = 192
+        /** Vectorscope grid. */
+        const val VECTOR_N = 256
+
+        /**
+         * Size of the picture copy the scope reads: about 150 000 pixels (220 000 for false colour, which is
+         * shown over the whole picture), shaped like the preview, width a multiple of 8 so waveform columns
+         * get the same number of pixels each (no striping).
+         */
+        fun sampleSize(ratio: Float, scope: Scope): Pair<Int, Int> {
+            val r = ratio.coerceIn(0.2f, 5f)
+            val target = if (scope == Scope.FALSE_COLOR) 220_000f else 150_000f
+            val w = ((Math.sqrt((target * r).toDouble()).toInt() / 8) * 8).coerceIn(128, 768)
+            return w to (w / r).toInt().coerceIn(2, 768)
+        }
     }
 }
 
@@ -672,7 +761,7 @@ fun BoxScope.ScopeOverlay(scope: Scope, data: ScopeData?, large: Boolean, onLarg
             if (d == null) CircularProgressIndicator(Modifier.align(Alignment.Center).size(20.dp), color = Color.White.copy(alpha = 0.7f), strokeWidth = 2.dp)
             else Canvas(Modifier.fillMaxSize().padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 16.dp)) {
                 when (scope) {
-                    Scope.HISTOGRAM -> d.hist?.let { drawRgbHistogram(it) }
+                    Scope.HISTOGRAM -> d.hist?.let { drawRgbHistogram(it, d.stats) }
                     Scope.WAVEFORM -> d.waveImg?.let { drawScopeImage(it, 0f, size.width); drawIreGrid(labels = true) }
                     Scope.PARADE -> d.paradeImg?.let { p ->
                         val third = size.width / 3f
@@ -704,6 +793,8 @@ private val gratLabel = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS
 }
 
 private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawIreGrid(labels: Boolean = false) {
+    // Faint lines every 10 IRE for finer reading, then the main ones at 0 / 25 / 50 / 75 / 100.
+    for (k in 1..9) if (k != 5) { val y = size.height * (1 - k / 10f); drawLine(Grat.copy(alpha = 0.06f), Offset(0f, y), Offset(size.width, y), 1f) }
     for (ire in listOf(0f, 0.25f, 0.5f, 0.75f, 1f)) {
         val y = size.height * (1 - ire)
         drawLine(if (ire == 0f || ire == 1f) Grat.copy(alpha = 0.3f) else Grat, Offset(0f, y), Offset(size.width, y), 1f)
@@ -721,8 +812,17 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawScopeImage(img:
 }
 
 /** RGB channels as soft translucent fills, luma as a white outline; grid at 0/25/50/75/100 IRE. */
-private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawRgbHistogram(h: Array<FloatArray>) {
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawRgbHistogram(h: Array<FloatArray>, stats: ScopeMath.Stats? = null) {
+    for (k in 1..9) if (k != 5) drawLine(Grat.copy(alpha = 0.06f), Offset(size.width * k / 10f, 0f), Offset(size.width * k / 10f, size.height), 1f)
     for (ire in listOf(0f, 0.25f, 0.5f, 0.75f, 1f)) drawLine(Grat, Offset(size.width * ire, 0f), Offset(size.width * ire, size.height), 1f)
+    // Edge bars: how much of the picture is crushed (left) or clipped (right), so a thin spike at the edge isn't missed.
+    if (stats != null) {
+        fun edge(pct: Float, x: Float, col: Color) { if (pct >= 0.1f) {
+            val hh = size.height * (0.12f + 0.88f * (pct / 10f).coerceAtMost(1f))
+            drawRect(col, Offset(x, size.height - hh), androidx.compose.ui.geometry.Size(3f, hh))
+        } }
+        edge(stats.crushedPct, 0f, Color(0xFF9C4DCC)); edge(stats.clippedPct, size.width - 3f, Color(0xFFFF5252))
+    }
     val n = h[0].size; val bw = size.width / (n - 1)
     fun path(v: FloatArray) = androidx.compose.ui.graphics.Path().apply {
         moveTo(0f, size.height)

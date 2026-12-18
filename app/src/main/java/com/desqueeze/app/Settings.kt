@@ -40,10 +40,14 @@ class Settings(ctx: Context) {
     var notifAsked: Boolean get() = p.getBoolean("notifAsked", false); set(v) = p.edit().putBoolean("notifAsked", v).apply()
     /** Share of the editor's height given to the preview on phones (the rest is the tool panel). */
     var editorSplit: Float get() = p.getFloat("editorSplit", EDITOR_SPLIT_DEFAULT); set(v) = p.edit().putFloat("editorSplit", v).apply()
+    /** Height (dp) of the clip list in the export / photo-save panel, as last dragged. */
+    var runListDp: Float get() = p.getFloat("runListDp", RUN_LIST_COLLAPSED_DP); set(v) = p.edit().putFloat("runListDp", v).apply()
 }
 
 const val EDITOR_SPLIT_DEFAULT = 0.5f
 const val EDITOR_SPLIT_MIN = 0.28f
 const val EDITOR_SPLIT_MAX = 0.78f
+/** The export panel's clip list when it's small: about 3¾ lines, as it has always been. */
+const val RUN_LIST_COLLAPSED_DP = 90f
 
 fun fmtSqueeze(f: Float): String = (if (f * 100 % 10 == 0f) "%.1f" else "%.2f").format(f) + "×"

@@ -79,14 +79,24 @@ object ScopeMath {
 
     /* ---------- display-quality versions (v1.14): finer grids + a phosphor-like brightness curve ---------- */
 
-    /** Raw waveform density: counts[col * rows + row], row 0 = 100 IRE. channel -1 = luma, 0/1/2 = R/G/B. */
-    fun waveformCounts(px: IntArray, w: Int, h: Int, cols: Int, rows: Int, channel: Int = -1): IntArray {
-        val g = IntArray(cols * rows)
-        for (y in 0 until h) for (x in 0 until w) {
-            val p = px[y * w + x]
-            val v = when (channel) { 0 -> (p shr 16 and 255) / 255f; 1 -> (p shr 8 and 255) / 255f; 2 -> (p and 255) / 255f; else -> luma(p) }
-            val r = ((1f - v) * (rows - 1) + 0.5f).toInt().coerceIn(0, rows - 1)
-            g[(x * cols / w) * rows + r]++
+    /**
+     * Raw waveform density: counts[col * rows + row], row 0 = 100 IRE. channel -1 = luma, 0/1/2 = R/G/B.
+     * Pass [out] (cols × rows) to reuse an array between frames; it's cleared first.
+     */
+    fun waveformCounts(px: IntArray, w: Int, h: Int, cols: Int, rows: Int, channel: Int = -1, out: IntArray? = null): IntArray {
+        val g = if (out != null && out.size == cols * rows) out.also { it.fill(0) } else IntArray(cols * rows)
+        // Per-column offsets and per-level rows looked up once, instead of a division and a float per pixel.
+        val colBase = IntArray(w) { x -> (x * cols / w) * rows }
+        val last = rows - 1
+        if (channel in 0..2) {
+            val rowOf = IntArray(256) { v -> ((1f - v / 255f) * last + 0.5f).toInt().coerceIn(0, last) }
+            val shift = when (channel) { 0 -> 16; 1 -> 8; else -> 0 }
+            for (y in 0 until h) { val o = y * w; for (x in 0 until w) g[colBase[x] + rowOf[px[o + x] shr shift and 255]]++ }
+        } else {
+            for (y in 0 until h) { val o = y * w; for (x in 0 until w) {
+                val r = ((1f - luma(px[o + x])) * last + 0.5f).toInt().coerceIn(0, last)
+                g[colBase[x] + r]++
+            } }
         }
         return g
     }
@@ -96,14 +106,36 @@ object ScopeMath {
      * percentile of occupied cells, so busy areas don't saturate and sparse detail stays visible.
      * Returns 0..1 per cell (0 = empty).
      */
-    fun phosphor(counts: IntArray): FloatArray {
-        val nz = counts.filter { it > 0 }.sorted()
-        if (nz.isEmpty()) return FloatArray(counts.size)
-        val ref = nz[((nz.size - 1) * 0.99).toInt()].coerceAtLeast(1)
+    fun phosphor(counts: IntArray, out: FloatArray? = null): FloatArray {
+        val o = if (out != null && out.size == counts.size) out else FloatArray(counts.size)
+        var n = 0
+        for (c in counts) if (c > 0) n++
+        if (n == 0) { o.fill(0f); return o }
+        // 99th percentile of the occupied cells, by selection (no boxing or full sort: this runs several times a second).
+        val nz = IntArray(n); var k = 0
+        for (c in counts) if (c > 0) nz[k++] = c
+        val ref = select(nz, ((n - 1) * 0.99).toInt()).coerceAtLeast(1)
+        // Brightness for every count up to the reference (anything denser is full brightness).
         val ln = Math.log(1.0 + ref)
-        return FloatArray(counts.size) { i ->
-            val c = counts[i]; if (c == 0) 0f else (0.18 + 0.82 * Math.log(1.0 + c) / ln).toFloat().coerceAtMost(1f)
+        val tone = FloatArray(ref + 1) { c -> if (c == 0) 0f else (0.18 + 0.82 * Math.log(1.0 + c) / ln).toFloat().coerceAtMost(1f) }
+        for (i in counts.indices) { val c = counts[i]; o[i] = if (c <= ref) tone[c] else 1f }
+        return o
+    }
+
+    /** The [k]-th smallest value of [a] (0-based); reorders [a]. Quickselect, average O(n). */
+    fun select(a: IntArray, k: Int): Int {
+        var lo = 0; var hi = a.size - 1
+        while (lo < hi) {
+            val pivot = a[(lo + hi) ushr 1]
+            var i = lo; var j = hi
+            while (i <= j) {
+                while (a[i] < pivot) i++
+                while (a[j] > pivot) j--
+                if (i <= j) { val t = a[i]; a[i] = a[j]; a[j] = t; i++; j-- }
+            }
+            if (k <= j) hi = j else if (k >= i) lo = i else return a[k]
         }
+        return a[k]
     }
 
     /** R, G, B and luma histograms with 256 bins, lightly smoothed (1-2-1), scaled like [rgbHistogram]. */
@@ -132,15 +164,42 @@ object ScopeMath {
      */
     fun vectorscope(px: IntArray, size: Int = 96): FloatArray {
         val g = IntArray(size * size)
+        val last = size - 1
+        // Same BT.709 maths as [chroma], inline: no Pair (and no boxed floats) per pixel.
         for (p in px) {
-            val (cb, cr) = chroma((p shr 16 and 255) / 255f, (p shr 8 and 255) / 255f, (p and 255) / 255f)
-            val x = ((cb + 0.5f) * (size - 1) + 0.5f).toInt().coerceIn(0, size - 1)
-            val y = ((0.5f - cr) * (size - 1) + 0.5f).toInt().coerceIn(0, size - 1)
+            val r = (p shr 16 and 255) / 255f; val gr = (p shr 8 and 255) / 255f; val b = (p and 255) / 255f
+            val yl = 0.2126f * r + 0.7152f * gr + 0.0722f * b
+            val cb = (b - yl) / 1.8556f; val cr = (r - yl) / 1.5748f
+            val x = ((cb + 0.5f) * last + 0.5f).toInt().coerceIn(0, last)
+            val y = ((0.5f - cr) * last + 0.5f).toInt().coerceIn(0, last)
             g[y * size + x]++
         }
-        val max = (g.maxOrNull() ?: 0).coerceAtLeast(1)
+        var max = 1
+        for (c in g) if (c > max) max = c
         val ln = Math.log(1.0 + max)
-        return FloatArray(g.size) { if (g[it] == 0) 0f else (Math.log(1.0 + g[it]) / ln).toFloat() }
+        val out = FloatArray(g.size)
+        for (i in g.indices) { val c = g[i]; if (c != 0) out[i] = (Math.log(1.0 + c) / ln).toFloat() }
+        return out
+    }
+
+    /**
+     * Colour of each vectorscope cell (packed RGB, no alpha): the hue that sits there, fading to a warm white
+     * near the centre, like a colour vectorscope. Depends only on [size], so it's built once.
+     */
+    fun vectorTint(size: Int): IntArray {
+        val last = (size - 1).coerceAtLeast(1)
+        return IntArray(size * size) { i ->
+            val cb = (i % size).toFloat() / last - 0.5f; val cr = 0.5f - (i / size).toFloat() / last
+            // Back to RGB at a fixed brightness, then normalised so the brightest channel is full.
+            val y = 0.6f
+            val r = y + 1.5748f * cr; val b = y + 1.8556f * cb; val g = (y - 0.2126f * r - 0.0722f * b) / 0.7152f
+            val m = maxOf(r, g, b, 1e-3f)
+            val rr = (r / m).coerceIn(0f, 1f); val gg = (g / m).coerceIn(0f, 1f); val bb = (b / m).coerceIn(0f, 1f)
+            // Low saturation (near the centre) stays the familiar warm white; colours come in further out.
+            val sat = (Math.sqrt((cb * cb + cr * cr).toDouble()).toFloat() * 4.5f).coerceIn(0f, 1f) * 0.85f
+            fun mix(base: Int, hue: Float) = (base + (hue * 255f - base) * sat).toInt().coerceIn(0, 255)
+            (mix(0xBF, rr) shl 16) or (mix(0xE6, gg) shl 8) or mix(0xC9, bb)
+        }
     }
 
     /** 75% colour-bar targets for the vectorscope graticule: label to (Cb, Cr). */
@@ -166,13 +225,20 @@ object ScopeMath {
         Zone(98f, 101f, 0xFFD32F2F.toInt(), "Clipped"),
     )
 
-    /** Pixels outside the coloured zones become a darkened greyscale; zone pixels get the zone color. */
-    fun falseColor(px: IntArray): IntArray = IntArray(px.size) { i ->
-        val y = luma(px[i]); val ire = y * 100f
-        val z = ZONES.firstOrNull { ire >= it.from && ire < it.to }
-        if (z != null && z.argb != 0) z.argb else {
-            val g = (y * 180f).toInt().coerceIn(0, 255)
-            (0xFF shl 24) or (g shl 16) or (g shl 8) or g
+    /** Zone colour (or 0 for "no zone") per luma level, 4096 steps (0.025 IRE apart): looked up instead of searching the zones per pixel. */
+    private val FALSE_ZONE: IntArray by lazy {
+        IntArray(4096) { i -> val ire = i / 4095f * 100f; ZONES.firstOrNull { ire >= it.from && ire < it.to }?.argb ?: 0 }
+    }
+
+    /** Pixels outside the coloured zones become a darkened greyscale; zone pixels get the zone color. Pass [out] to reuse it. */
+    fun falseColor(px: IntArray, out: IntArray? = null): IntArray {
+        val o = if (out != null && out.size == px.size) out else IntArray(px.size)
+        val zone = FALSE_ZONE
+        for (i in px.indices) {
+            val y = luma(px[i])
+            val z = zone[(y * 4095f + 0.5f).toInt().coerceIn(0, 4095)]
+            o[i] = if (z != 0) z else { val g = (y * 180f).toInt().coerceIn(0, 255); (0xFF shl 24) or (g shl 16) or (g shl 8) or g }
         }
+        return o
     }
 }
