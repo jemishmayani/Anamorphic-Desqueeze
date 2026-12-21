@@ -46,7 +46,8 @@ fun badgesFor(v: VideoInfo): List<Badge> {
         add(Badge(AppIcons.Codec, v.codec, Tone.Neutral))
         if (v.fps > 0) add(Badge(AppIcons.Fps, fmtFps(v.fps), Tone.Neutral))
         f.primariesName?.let { add(Badge(AppIcons.Gamut, it, if (it == "BT.709") Tone.Neutral else Tone.Accent)) }
-        f.pixelAspect?.let { (h, vv) -> if (h != vv) add(Badge(AppIcons.Aspect, "Tagged ${fmtSqueeze(h.toFloat() / vv)}", Tone.Accent)) }
+        // Same reading as Double Desqueeze Protection: the factor, whichever way the pixel aspect is written.
+        existingTag(v)?.let { add(Badge(AppIcons.Aspect, "Tagged ${fmtSqueeze(it)}", Tone.Accent)) }
         add(Badge(AppIcons.Audio, v.audio ?: "No audio", Tone.Neutral))
     }
 }

@@ -41,7 +41,8 @@ object VideoProbe {
             ctx.contentResolver.openFileDescriptor(uri, "r")?.let { pfd ->
                 ParcelFileDescriptor.AutoCloseInputStream(pfd).channel.use { FootageAnalyzer.analyze(it) }
             } ?: Footage()
-        } catch (e: Exception) { Diag.step("Analyzer failed: $e"); Footage() }
+        } catch (e: kotlin.coroutines.cancellation.CancellationException) { throw e
+        } catch (e: Throwable) { Diag.step("Analyzer failed: $e"); Footage() }   // incl. out of memory: import must not crash
 
         // 2) Android's view of the tracks (frame rate, audio, fallbacks).
         val ex = MediaExtractor()
@@ -90,8 +91,10 @@ object VideoProbe {
             val bmp = mmr.getScaledFrameAtTime(minOf(dur * 500L, 1_000_000L), MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 320, 320)
             if (bmp != null) {
                 val sw = bmp.copy(Bitmap.Config.ARGB_8888, false)
-                thumb = Frames.orient(sw, f?.getInteger(MediaFormat.KEY_WIDTH) ?: 0, f?.getInteger(MediaFormat.KEY_HEIGHT) ?: 0, rot, 0)
+                val turned = Frames.orient(sw, f?.getInteger(MediaFormat.KEY_WIDTH) ?: 0, f?.getInteger(MediaFormat.KEY_HEIGHT) ?: 0, rot, 0)
                 if (sw !== bmp) bmp.recycle()
+                if (turned !== sw) sw.recycle()   // orient made a rotated copy
+                thumb = turned
             }
             // 4) Gamma: metadata first. Pixels are only consulted when metadata doesn't settle it, and then
             //    from several frames spread through the clip, skipping the intro and the ending.

@@ -199,6 +199,11 @@ class LutManager(private val ctx: Context) {
 
     companion object {
         const val MINI = 17
+
+        /** A number from the file; NaN or infinity (e.g. "1e999") is rejected rather than poisoning the picture. */
+        private fun finite(s: String): Float = s.toFloat().also { if (!it.isFinite()) throw notFinite() }
+        private fun notFinite() = IllegalArgumentException("LUT contains a value that isn't a finite number (NaN or infinity).")
+
         fun parse(text: String): CubeLut {
             // Hand-rolled scan (no regex, no boxed floats): a 65-point LUT has ~275,000 lines.
             var size = 0; val min = floatArrayOf(0f, 0f, 0f); val max = floatArrayOf(1f, 1f, 1f)
@@ -220,16 +225,19 @@ class LutManager(private val ctx: Context) {
                     if (c0.isDigit() || c0 == '-' || c0 == '.' || c0 == '+') {
                         if (nt >= 3) {
                             if (count + 3 > data.size) data = data.copyOf(data.size * 2)
-                            for (k in 0..2) data[count++] = text.substring(tok[k * 2], tok[k * 2 + 1]).toFloat()
+                            for (k in 0..2) data[count++] = finite(text.substring(tok[k * 2], tok[k * 2 + 1]))
                         }
                     } else {
                         val key = text.substring(tok[0], tok[1])
-                        fun num(k: Int) = text.substring(tok[k * 2], tok[k * 2 + 1])
+                        fun num(k: Int) = finite(text.substring(tok[k * 2], tok[k * 2 + 1]))
                         when (key) {
-                            "LUT_3D_SIZE" -> if (nt >= 2) { size = num(1).toInt(); val need = size * size * size * 3; if (need > data.size && size in 2..65) data = data.copyOf(need) }
+                            "LUT_3D_SIZE" -> if (nt >= 2) { size = text.substring(tok[2], tok[3]).toInt(); val need = size * size * size * 3; if (need > data.size && size in 2..65) data = data.copyOf(need) }
                             "LUT_1D_SIZE" -> throw IllegalArgumentException("1D LUTs are not supported; use a 3D .cube LUT.")
-                            "DOMAIN_MIN" -> if (nt >= 4) for (k in 0..2) min[k] = num(k + 1).toFloat()
-                            "DOMAIN_MAX" -> if (nt >= 4) for (k in 0..2) max[k] = num(k + 1).toFloat()
+                            "DOMAIN_MIN" -> if (nt >= 4) for (k in 0..2) min[k] = num(k + 1)
+                            "DOMAIN_MAX" -> if (nt >= 4) for (k in 0..2) max[k] = num(k + 1)
+                            // Resolve's form: one input range for all three channels.
+                            "LUT_3D_INPUT_RANGE" -> if (nt >= 3) { val lo = num(1); val hi = num(2); for (k in 0..2) { min[k] = lo; max[k] = hi } }
+                            else -> if (key.equals("nan", true) || key.startsWith("inf", true)) throw notFinite()
                         }
                     }
                 }
@@ -237,6 +245,10 @@ class LutManager(private val ctx: Context) {
             }
             val vals = data.copyOf(count)
             require(size in 2..65) { "Missing or invalid LUT_3D_SIZE." }
+            // Every sample is divided by (max - min): an empty or inverted range would turn the picture to NaN.
+            for (k in 0..2) require(max[k] > min[k]) {
+                "Invalid input range: the maximum (${max[k]}) must be above the minimum (${min[k]}) for ${"RGB"[k]}."
+            }
             require(vals.size == size * size * size * 3) { "LUT has ${vals.size / 3} entries, expected ${size * size * size}." }
             return CubeLut(size, vals, min, max)
         }
@@ -250,7 +262,7 @@ fun lutHash(text: String): String {
         .filter { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith("TITLE") }
         .joinToString("\n") { it.split(ws).joinToString(" ") }
     return java.security.MessageDigest.getInstance("SHA-256").digest(norm.toByteArray())
-        .joinToString("") { "%02x".format(it) }
+        .joinToString("") { String.format(java.util.Locale.ROOT, "%02x", it) }
 }
 
 /** One-line summary of a batch import, e.g. "Imported 3 LUTs. Skipped 1 already in your library." */

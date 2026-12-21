@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.media.MediaMetadataRetriever
+import kotlin.coroutines.cancellation.CancellationException
 
 /** Still frames for thumbnails, the filmstrip and the LUT before/after compare. */
 object Frames {
@@ -26,8 +27,7 @@ object Frames {
             mmr.setDataSource(ctx, v.uri)
             val opt = if (exact) MediaMetadataRetriever.OPTION_CLOSEST else MediaMetadataRetriever.OPTION_CLOSEST_SYNC
             val b = mmr.getScaledFrameAtTime(timeMs * 1000L, opt, maxSide, maxSide) ?: return null
-            val argb = if (b.config == Bitmap.Config.ARGB_8888) b else b.copy(Bitmap.Config.ARGB_8888, false)
-            orient(argb, v.width, v.height, v.rotation, extraRot)
+            argbOriented(b, v, extraRot)
         } catch (_: Throwable) { null } finally { mmr.release() }
     }
 
@@ -39,9 +39,17 @@ object Frames {
             mmr.setDataSource(ctx, v.uri)
             for ((i, t) in timesMs.withIndex()) {
                 val b = try { mmr.getScaledFrameAtTime(t * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, maxSide, maxSide) } catch (_: Throwable) { null } ?: continue
-                val argb = if (b.config == Bitmap.Config.ARGB_8888) b else b.copy(Bitmap.Config.ARGB_8888, false)
-                onFrame(i, orient(argb, v.width, v.height, v.rotation, extraRot))
+                onFrame(i, argbOriented(b, v, extraRot))
             }
+        } catch (e: CancellationException) { throw e   // the caller stopped asking (e.g. left the screen): not a failure
         } catch (_: Throwable) { } finally { try { mmr.release() } catch (_: Throwable) { } }
+    }
+
+    /** ARGB_8888 in display orientation; intermediate copies are recycled as soon as they're replaced. */
+    private fun argbOriented(b: Bitmap, v: VideoInfo, extraRot: Int): Bitmap {
+        val argb = if (b.config == Bitmap.Config.ARGB_8888) b else b.copy(Bitmap.Config.ARGB_8888, false).also { b.recycle() }
+        val out = orient(argb, v.width, v.height, v.rotation, extraRot)
+        if (out !== argb) argb.recycle()
+        return out
     }
 }

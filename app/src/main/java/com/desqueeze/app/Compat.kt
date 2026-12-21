@@ -40,8 +40,9 @@ fun compatFor(st: AppState, exporter: Exporter, v: VideoInfo, mode0: ExportMode)
 
     if (tag != null && policy == null)
         issues += Status.WARN to "This video already contains a ${fmtSqueeze(tag)} desqueeze tag. Choose Keep, Replace or Force in the Frame step."
-    if (policy == TagPolicy.FORCE)
-        issues += Status.WARN to "Double desqueeze: ${fmtSqueeze(tag!!)} × ${fmtSqueeze(picked)} = ${fmtSqueeze(tag * picked)}. Only right if the footage really was squeezed twice."
+    // A FORCE choice can outlive the tag (e.g. a policy kept for a clip whose tag reads differently now): only warn with one.
+    if (policy == TagPolicy.FORCE && tag != null)
+        issues += Status.WARN to "Double desqueeze: ${fmtSqueeze(tag)} × ${fmtSqueeze(picked)} = ${fmtSqueeze(tag * picked)}. Only right if the footage really was squeezed twice."
 
     st.trimFor(v)?.let { (a, b) ->
         rows += "Length" to "${fmtDuration(b - a)} of ${fmtDuration(v.durationMs)} (${fmtDuration(a)}–${fmtDuration(b)})"

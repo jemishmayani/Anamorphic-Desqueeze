@@ -7,6 +7,7 @@ import java.io.FileInputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * Lossless de-squeeze, like setting "pixel aspect ratio" in DaVinci Resolve.
@@ -48,9 +49,10 @@ object PaspWriter {
     /**
      * @param storedHorizontal stretch along the stored pixel width (normal) or height (vertical anamorphic).
      * @param rotation new clockwise display rotation for the video track, or null to keep the file's own.
+     * @param cancelled checked between 4 MB chunks; true throws [CancellationException] (the caller deletes the output).
      */
     fun write(ctx: Context, src: Uri, out: OutputStream, squeeze: Float?, storedHorizontal: Boolean = true,
-              rotation: Int? = null, meta: Meta? = null, onProgress: (Int) -> Unit) {
+              rotation: Int? = null, meta: Meta? = null, cancelled: () -> Boolean = { false }, onProgress: (Int) -> Unit) {
         val pfd = ctx.contentResolver.openFileDescriptor(src, "r") ?: throw IllegalArgumentException("Can't open the source file.")
         // AutoCloseInputStream owns the descriptor, so it is closed exactly once (Android aborts on double close).
         run {
@@ -71,6 +73,7 @@ object PaspWriter {
                     if (b === moov) { out.write(patched); done += b.size; continue }
                     var pos = b.offset; val end = b.offset + b.size
                     while (pos < end) {
+                        if (cancelled()) throw CancellationException("Export cancelled")
                         buf.clear(); if (end - pos < buf.capacity()) buf.limit((end - pos).toInt())
                         val n = ch.read(buf, pos); if (n <= 0) throw IllegalStateException("Unexpected end of file.")
                         out.write(buf.array(), 0, n); pos += n; done += n

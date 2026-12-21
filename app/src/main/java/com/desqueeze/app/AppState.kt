@@ -80,6 +80,8 @@ class AppState(settings: Settings, luts: LutManager) {
     var compareRequest by mutableIntStateOf(0)
     /** Issues found right before export, awaiting "Export anyway" / "Review". */
     var preflight by mutableStateOf<List<Pair<String, CompatReport>>?>(null)
+    /** Clips the pending preflight / permission request is for (null = all clips). */
+    var preflightOnly: Set<android.net.Uri>? = null
 
     fun keyOf(v: VideoInfo) = v.uri.toString()
     fun squeezeFor(v: VideoInfo) = clipSqueeze[keyOf(v)] ?: newClipSqueeze
@@ -159,7 +161,11 @@ class AppState(settings: Settings, luts: LutManager) {
         videos.forEach { v -> val k = keyOf(v); if (id == null) clipLut.remove(k) else clipLut[k] = id; clipStrength[k] = s }
     }
     /** A LUT was deleted from the library: clips that used it go back to no LUT. */
-    fun forgetLut(id: String) { clipLut.entries.filter { it.value == id }.map { it.key }.forEach { clipLut.remove(it) } }
+    fun forgetLut(id: String) {
+        clipLut.entries.filter { it.value == id }.map { it.key }.forEach { clipLut.remove(it) }
+        photoLooks.entries.filter { it.value.lutId == id }.map { it.key }.forEach { k -> photoLooks[k]?.let { photoLooks[k] = it.copy(lutId = null) } }
+        if (photoDefault.lutId == id) photoDefault = photoDefault.copy(lutId = null)
+    }
     var status by mutableStateOf("")
     var results by mutableStateOf(listOf<String>())
     var busy by mutableStateOf(false)
@@ -225,10 +231,25 @@ class AppState(settings: Settings, luts: LutManager) {
     var frameTool by mutableIntStateOf(0)
     var lookTool by mutableIntStateOf(0)
 
+    /** Every per-clip map (keyed by clip uri), so a removed clip forgets all of its edits in one place. */
+    private val clipMaps: List<MutableMap<String, *>>
+        get() = listOf(clipSqueeze, tagPolicy, clipLut, clipStrength, clipColor, clipCrop, clipOrientation, clipDirection,
+            clipModes, clipTrim, clipFormat, clipFill, clipRes)
+    /** Forgets every edit of the clip with [key], so adding it again starts fresh. */
+    fun forgetClip(key: String) {
+        clipMaps.forEach { it.remove(key) }
+        if (formatSwitch?.previous?.containsKey(key) == true) formatSwitch = null
+    }
+    /** Any edit beyond the squeeze factor (which new clips keep anyway) on any clip. */
+    val hasClipEdits get() = clipMaps.any { it !== clipSqueeze && it.isNotEmpty() }
+
     /** Removes clip [i]; the selection stays on the same clip (it used to jump to the next one down). */
     fun removeVideo(i: Int) {
         if (i !in videos.indices) return
+        val gone = videos[i]
         videos = videos.filterIndexed { j, _ -> j != i }
+        forgetClip(keyOf(gone))
+        if (photos.none { it.uri == gone.uri }) SessionStore.release(gone.uri)
         selected = (if (i < selected) selected - 1 else selected).coerceIn(0, (videos.size - 1).coerceAtLeast(0))
     }
     /** Removes photo [i], keeping the same photo selected. */
@@ -237,8 +258,19 @@ class AppState(settings: Settings, luts: LutManager) {
         val gone = photos[i]
         photos = photos.filterIndexed { j, _ -> j != i }
         photoLooks.remove(gone.uri.toString())
+        if (videos.none { it.uri == gone.uri }) SessionStore.release(gone.uri)
         photoSel = (if (i < photoSel) photoSel - 1 else photoSel).coerceIn(0, (photos.size - 1).coerceAtLeast(0))
+        normalizePhotoFormat()
     }
+    /** Removes every photo and its settings. */
+    fun clearPhotos() {
+        val gone = photos
+        photos = emptyList(); photoLooks.clear(); photoResults = emptyList(); photoRuns.clear(); photoSel = 0
+        gone.forEach { p -> if (videos.none { it.uri == p.uri }) SessionStore.release(p.uri) }
+        normalizePhotoFormat()
+    }
+    /** DNG output only makes sense while a DNG is in the batch. */
+    fun normalizePhotoFormat() { if (photoFormat == PhotoFormat.DNG && photos.none { it.isDng }) photoFormat = PhotoFormat.JPEG }
 
     fun jobFor(v: VideoInfo) = ExportJob(v, effectiveSqueeze(v), lutFor(v), strengthFor(v), colorFor(v), cropFor(v), orientationOf(v), directionOf(v),
         trim = trimFor(v), format = formatOf(v), fill = fillOf(v), res = resOf(v))
@@ -253,7 +285,9 @@ data class ClipRun(val name: String, val method: ExportMode, val state: RunState
     /** Shown while waiting, instead of the export method (e.g. "DNG" for photos). */
     val waitLabel: String? = null,
     /** The clip's number in the list (1-based), shown in front of its name; 0 hides it. */
-    val num: Int = 0)
+    val num: Int = 0,
+    /** Identifies the item (its uri) when names can repeat, e.g. photos with the same file name. */
+    val key: String? = null)
 /** Shown after an export finishes, until the user taps Done, so a fast export is never missed. */
 data class ExportSummary(val ok: Int, val failed: Int, val folder: String, val lastUri: android.net.Uri?,
     /** Clips that failed, for "Export failed clips again". */

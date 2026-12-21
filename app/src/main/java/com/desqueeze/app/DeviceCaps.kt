@@ -64,6 +64,16 @@ fun DeviceCaps.supports(mime: String, w: Int, h: Int, fps: Double): Boolean = su
     }
 }
 
+/** Like [supports] but without a frame rate: whether any encoder accepts the size at all (exports aren't real-time). */
+fun DeviceCaps.supportsSize(mime: String, w: Int, h: Int): Boolean = supportCache.getOrPut("$mime $w $h size") {
+    val list = infos
+        .filter { it.isEncoder && it.supportedTypes.any { t -> t.equals(mime, true) } }
+    val pool = list.filter { it.isHardwareAccelerated }.ifEmpty { list }
+    pool.any { ci ->
+        try { ci.getCapabilitiesForType(mime).videoCapabilities?.isSizeSupported(w, h) == true } catch (_: Exception) { false }
+    }
+}
+
 fun DeviceCaps.maxBitrate(mime: String): Int =
     infos
         .filter { it.isEncoder && it.isHardwareAccelerated && it.supportedTypes.any { t -> t.equals(mime, true) } }

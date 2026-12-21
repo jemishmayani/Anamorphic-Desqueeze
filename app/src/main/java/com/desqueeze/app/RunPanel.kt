@@ -6,11 +6,9 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -26,8 +24,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -72,19 +73,22 @@ fun RunPanel(st: AppState, runs: List<ClipRun>, top: @Composable ColumnScope.() 
         }
     }
 
+    val onToggle by rememberUpdatedState<() -> Unit> { toggle() }
+    // Dragging or tapping anywhere on the grip and title resizes; for TalkBack only the grip is a control (with its own
+    // label and action), so the title row is still read as the title.
     val handle = if (!resizable) Modifier else Modifier
         .draggable(dragState, Orientation.Vertical,
             onDragStarted = { dragging = true; st.runListDp = shownDp },   // start from what's on screen, not a taller saved size
             onDragStopped = { dragging = false; st.saveRunListDp() })
-        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null,
-            onClickLabel = if (expanded) "Show fewer clips" else "Show every clip") { toggle() }
-        .semantics {
-            contentDescription = "Clip list size. Drag up to see more clips, down for fewer; tap to switch."
-            stateDescription = if (expanded) "Showing more clips" else "Showing a few clips"
-        }
+        .pointerInput(Unit) { detectTapGestures { onToggle() } }
 
     Column(handle) {
-        if (resizable) Box(Modifier.fillMaxWidth().padding(bottom = 6.dp), contentAlignment = Alignment.Center) {
+        if (resizable) Box(Modifier.fillMaxWidth().padding(bottom = 6.dp)
+            .clearAndSetSemantics {
+                contentDescription = "Clip list size"
+                stateDescription = if (expanded) "Showing every clip" else "Showing a few clips"
+                onClick(label = if (expanded) "Show fewer clips" else "Show every clip") { toggle(); true }
+            }, contentAlignment = Alignment.Center) {
             val w by animateDpAsState(if (dragging) 56.dp else 40.dp, tween(180), label = "runGrip")
             val col by animateColorAsState(if (dragging) c.primary else c.onSurfaceVariant.copy(alpha = 0.45f), tween(180), label = "runGripC")
             Box(Modifier.width(w).height(5.dp).clip(CircleShape).background(col))

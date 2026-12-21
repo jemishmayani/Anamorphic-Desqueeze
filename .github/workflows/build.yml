@@ -39,11 +39,23 @@ jobs:
       - name: Build
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          TAG: ${{ steps.rel.outputs.tag }}
         run: |
-          if [ -z "$KEYSTORE_PASSWORD" ]; then echo "::warning::No KEYSTORE_PASSWORD secret: building with a temporary debug key."; fi
+          if [ -z "$KEYSTORE_PASSWORD" ]; then
+            # A release signed with a throwaway key can't be installed over the real one, so never publish it.
+            if [ -n "$TAG" ]; then echo "::error::No KEYSTORE_PASSWORD secret: refusing to publish $TAG with a temporary debug key."; exit 1; fi
+            echo "::warning::No KEYSTORE_PASSWORD secret: building with a temporary debug key."
+          fi
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
           set -o pipefail
-          gradle :app:testGithubDebugUnitTest :app:assembleGithubRelease :app:bundlePlayRelease --stacktrace 2>&1 | tee build-log.txt
+          gradle :app:testGithubDebugUnitTest :app:lintGithubDebug :app:assembleGithubRelease :app:bundlePlayRelease --stacktrace 2>&1 | tee build-log.txt
+          if [ -n "$TAG" ]; then
+            # Belt and braces: check the APK really carries the release certificate before it is published.
+            apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+            "$apksigner" verify --print-certs app/build/outputs/apk/github/release/*.apk | tee certs.txt
+            grep -qi "38c0b0b2c36004a39049a1bd117bb0042f8c04541d5bf16ade0f59b40e1da45e" <(tr -d ':' < certs.txt | tr 'A-F' 'a-f') \
+              || { echo "::error::The release APK isn't signed with the release key."; exit 1; }
+          fi
           mkdir -p out
           cp app/build/outputs/apk/github/release/*.apk out/AnamorphicDesqueeze.apk
           cp app/build/outputs/bundle/playRelease/*.aab out/AnamorphicDesqueeze-play.aab
@@ -51,8 +63,18 @@ jobs:
         with:
           name: AnamorphicDesqueeze
           path: out/*
+      - name: Keep test and lint reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reports
+          path: |
+            app/build/test-results/
+            app/build/reports/lint-results-githubDebug.html
+          if-no-files-found: ignore
       - name: Publish APK to apk branch
-        if: github.event_name != 'pull_request'
+        # Only builds of main: a feature branch must never replace the APK people download.
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: |

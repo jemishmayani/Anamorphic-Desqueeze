@@ -44,7 +44,8 @@ class LookRenderer(
     var input: Surface? = null; private set
     private val stMatrix = FloatArray(16)
     private var hasFrame = false
-    private var released = false
+    /** Set on the main thread, read on the GL thread: after it, nothing is drawn. */
+    @Volatile private var released = false
 
     // Look state (GL thread).
     private var lutN = 0f; private var strength = 1f; private var lutOn = false
@@ -91,12 +92,13 @@ class LookRenderer(
     }
 
     private fun frame() {
+        if (released) return
         val s = st ?: return
         try { s.updateTexImage(); s.getTransformMatrix(stMatrix); hasFrame = true; draw() } catch (e: Throwable) { fail(e) }
     }
 
     private fun draw() {
-        if (!hasFrame || surface == EGL14.EGL_NO_SURFACE) return
+        if (released || !hasFrame || surface == EGL14.EGL_NO_SURFACE) return
         GLES30.glViewport(0, 0, outW, outH)
         GLES30.glUseProgram(prog)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0); GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex)
@@ -145,18 +147,27 @@ class LookRenderer(
         lutN = n.toFloat()
     }
 
+    /**
+     * Stops drawing and tears everything down on the GL thread, in order: the input texture, the EGL surface and
+     * context, and last the output [out] texture (the view's listener leaves releasing it to us), so it's never freed
+     * while an EGL surface still draws into it.
+     */
     fun release() {
         if (released) return
         released = true
         gl.post {
-            runCatching { input?.release(); st?.release() }
-            if (display != EGL14.EGL_NO_DISPLAY) {
-                EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
-                if (surface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, surface)
-                if (context != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(display, context)
-                EGL14.eglReleaseThread(); EGL14.eglTerminate(display)
+            runCatching { st?.setOnFrameAvailableListener(null); input?.release(); st?.release() }
+            st = null; input = null
+            runCatching {
+                if (display != EGL14.EGL_NO_DISPLAY) {
+                    EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+                    if (surface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, surface)
+                    if (context != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(display, context)
+                    EGL14.eglReleaseThread(); EGL14.eglTerminate(display)
+                }
             }
             display = EGL14.EGL_NO_DISPLAY; surface = EGL14.EGL_NO_SURFACE; context = EGL14.EGL_NO_CONTEXT
+            runCatching { out.release() }
             thread.quitSafely()
         }
     }

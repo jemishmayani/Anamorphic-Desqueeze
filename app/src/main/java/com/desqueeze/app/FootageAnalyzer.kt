@@ -126,20 +126,48 @@ object FootageAnalyzer {
     private val BRANDS = listOf("DJI", "GoPro", "Insta360", "Sony", "Canon", "Panasonic", "FUJIFILM", "Nikon", "Apple",
         "samsung", "Blackmagic", "Xiaomi", "Google", "OnePlus", "Leica", "Z CAM", "SIGMA", "OLYMPUS", "OM Digital", "Huawei", "vivo", "OPPO")
 
-    fun analyze(ch: FileChannel): Footage {
+    /** Largest header (moov) read into memory; real ones are a few MB even for hour-long clips. */
+    private const val MAX_HEADER = 16L * 1024 * 1024
+    /** Largest total of extra top-level metadata boxes read as text. */
+    private const val MAX_EXTRA = 4L * 1024 * 1024
+
+    private fun topBoxes(ch: FileChannel): List<Triple<String, Long, Long>> {
         val size = ch.size()
         val tops = mutableListOf<Triple<String, Long, Long>>()
         var pos = 0L; val h = ByteBuffer.allocate(16)
-        while (pos + 8 <= size) {
+        while (pos + 8 <= size && tops.size < 10_000) {
             h.clear(); ch.read(h, pos); h.flip()
+            if (h.remaining() < 8) break
             var len = h.int.toLong() and 0xFFFFFFFFL
             val type = String(ByteArray(4).also { h.get(it) }, Charsets.ISO_8859_1)
-            if (len == 1L) len = h.long else if (len == 0L) len = size - pos
+            if (len == 1L) { if (h.remaining() < 8) break; len = h.long } else if (len == 0L) len = size - pos
             if (len < 8 || pos + len > size) break
             tops += Triple(type, pos, len); pos += len
         }
+        return tops
+    }
+
+    /** Handler type of every track ("vide", "soun", "tmcd", "meta", …) from the header; empty when unreadable. */
+    fun trackHandlers(ch: FileChannel): List<String> = try {
+        val moov = topBoxes(ch).firstOrNull { it.first == "moov" }
+        if (moov == null || moov.third > MAX_HEADER) emptyList() else {
+            val d = read(ch, moov.second, moov.third.toInt())
+            boxes(d, 8, d.size).filter { it.type == "trak" }.mapNotNull { trak ->
+                val hdlr = child(d, child(d, trak, "mdia") ?: return@mapNotNull null, "hdlr") ?: return@mapNotNull null
+                str(d, hdlr.ps + 8, 4).takeIf { it.isNotEmpty() }
+            }
+        }
+    } catch (_: OutOfMemoryError) { emptyList() } catch (_: RuntimeException) { emptyList() } catch (_: java.io.IOException) { emptyList() }
+
+    /** Never throws for a malformed file (or one whose header doesn't fit in memory): unknown fields stay empty. */
+    fun analyze(ch: FileChannel): Footage = try { analyzeHeader(ch) } catch (e: OutOfMemoryError) {
+        Diag.step("Analyzer: out of memory reading the header"); Footage()
+    }
+
+    private fun analyzeHeader(ch: FileChannel): Footage {
+        val tops = topBoxes(ch)
         val moov = tops.firstOrNull { it.first == "moov" } ?: return Footage()
-        if (moov.third > 128L * 1024 * 1024) return Footage()
+        if (moov.third > MAX_HEADER) return Footage()
         val d = read(ch, moov.second, moov.third.toInt())
 
         var f = Footage()
@@ -178,21 +206,27 @@ object FootageAnalyzer {
         }
 
         // extra top-level metadata boxes (e.g. Sony XML, XMP in uuid)
-        val extra = StringBuilder()
+        val extraSb = StringBuilder(); var extraBytes = 0L
         for ((type, off, len) in tops) {
-            if (type in setOf("moov", "mdat", "free", "skip", "wide") || len > 4L * 1024 * 1024) continue
-            extra.append(String(read(ch, off, len.toInt()), Charsets.ISO_8859_1)).append(' ')
+            if (type in setOf("moov", "mdat", "free", "skip", "wide") || extraBytes + len > MAX_EXTRA) continue
+            extraSb.append(String(read(ch, off, len.toInt()), Charsets.ISO_8859_1)).append(' '); extraBytes += len
         }
+        val extra = extraSb.toString()
 
-        val text = String(mask, Charsets.ISO_8859_1) + " " + meta.values.joinToString(" ") + " " + extra
-        val hints = logHints(meta, extra.toString(), String(mask, Charsets.ISO_8859_1))
+        // One string of the masked header, searched in place (it used to be copied twice more).
+        val maskText = String(mask, Charsets.ISO_8859_1)
+        val metaText = meta.values.joinToString(" ")
+        val hints = logHints(meta, extra, maskText)
 
         var make = meta["com.apple.quicktime.make"] ?: meta["\u00A9mak"]
         var model = meta["com.apple.quicktime.model"] ?: meta["\u00A9mod"] ?: meta["\u00A9mdl"]
         Regex("manufacturer=\"([^\"]+)\"[^>]*?modelName=\"([^\"]+)\"").find(extra)?.let { m ->
             make = make ?: m.groupValues[1]; model = model ?: m.groupValues[2]
         }
-        if (make == null) make = BRANDS.firstOrNull { b -> Regex("(?<![A-Za-z])${Regex.escape(b)}(?![A-Za-z])").containsMatchIn(text) }
+        if (make == null) make = BRANDS.firstOrNull { b ->
+            val re = Regex("(?<![A-Za-z])${Regex.escape(b)}(?![A-Za-z])")
+            re.containsMatchIn(maskText) || re.containsMatchIn(metaText) || re.containsMatchIn(extra)
+        }
             ?.let { if (it == "samsung") "Samsung" else it }
 
         return f.copy(logHints = hints, make = make?.trim()?.take(40), model = model?.trim()?.take(40))
@@ -279,8 +313,15 @@ object FootageAnalyzer {
         val kids = boxes(d, start, end)
         val names = ArrayList<String>()
         kids.firstOrNull { it.type == "keys" }?.let { k ->
-            var p = k.ps + 8; val n = u32(d, k.ps + 4).toInt()
-            repeat(n) { if (p + 8 > k.pe) return@repeat; val sz = u32(d, p).toInt(); names += str(d, p + 8, sz - 8); p += sz }
+            // The count comes from the file: bounded, and every entry must fit inside the box (a bad size used to loop
+            // up to 4 billion times).
+            var p = k.ps + 8; val n = minOf(u32(d, k.ps + 4), 4096L).toInt()
+            var i = 0
+            while (i < n && p + 8 <= k.pe) {
+                val sz = u32(d, p)
+                if (sz < 8 || p + sz > k.pe) break
+                names += str(d, p + 8, (sz - 8).toInt()); p += sz.toInt(); i++
+            }
         }
         kids.firstOrNull { it.type == "ilst" }?.let { il ->
             for (item in boxes(d, il.ps, il.pe)) {

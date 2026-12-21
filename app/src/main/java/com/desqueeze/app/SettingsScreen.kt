@@ -119,10 +119,10 @@ fun SettingRow(
 /** A row that opens a small menu of choices. */
 @Composable
 fun SettingChoiceRow(icon: ImageVector, title: String, subtitle: String?, value: String, options: List<String>,
-                     tint: Color = MaterialTheme.colorScheme.primary, divider: Boolean = true, onPick: (Int) -> Unit) {
+                     tint: Color = MaterialTheme.colorScheme.primary, divider: Boolean = true, enabled: Boolean = true, onPick: (Int) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
-        SettingRow(icon, title, subtitle, value, tint, divider, onClick = { open = true })
+        SettingRow(icon, title, if (enabled) subtitle else LOCKED_WHILE_EXPORTING, value, tint, divider, onClick = if (enabled) ({ open = true }) else null)
         DropdownMenu(open, { open = false }, Modifier.align(Alignment.CenterEnd), containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
             options.forEachIndexed { i, o -> DropdownMenuItem(text = { Text(o) }, onClick = { open = false; onPick(i) }) }
         }
@@ -131,6 +131,9 @@ fun SettingChoiceRow(icon: ImageVector, title: String, subtitle: String?, value:
 
 /* ------------------------------------------------------------------ settings */
 
+/** Shown on settings an export in progress depends on; they can be changed again once it's done. */
+const val LOCKED_WHILE_EXPORTING = "Locked while exporting"
+
 @Composable
 fun SettingsScreen(st: AppState, s: Settings, luts: LutManager) {
     val ctx = LocalContext.current
@@ -138,8 +141,13 @@ fun SettingsScreen(st: AppState, s: Settings, luts: LutManager) {
     val c = MaterialTheme.colorScheme
     var tick by remember { mutableIntStateOf(0) }
     val refresh = { tick++ }
+    // Outside key(tick): a changed setting redraws the page but keeps it where it was scrolled.
+    val scroll = rememberScrollState()
+    // Export-related settings stay put while clips or photos are being saved.
+    val locked = st.busy || st.photoBusy
     var customDefault by remember { mutableStateOf(false) }
     var folderDialog by remember { mutableStateOf(false) }
+    LaunchedEffect(locked) { if (locked) folderDialog = false }
     var info by remember { mutableStateOf<Pair<String, String>?>(null) }
     var update by remember { mutableStateOf<UpdateResult?>(null) }
     var checking by remember { mutableStateOf(false) }
@@ -149,7 +157,7 @@ fun SettingsScreen(st: AppState, s: Settings, luts: LutManager) {
     key(tick) {
     Column(Modifier.fillMaxSize()) {
         TopBar("Settings") { st.screen = Screen.Main }
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = 20.dp, vertical = 12.dp),
+        Column(Modifier.fillMaxSize().verticalScroll(scroll).navigationBarsPadding().padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(22.dp)) {
 
             // App header
@@ -180,10 +188,10 @@ fun SettingsScreen(st: AppState, s: Settings, luts: LutManager) {
             }
 
             SettingsGroup("Video quality") {
-                SettingChoiceRow(AppIcons.Sliders, "Quality", "Higher means larger files", s.quality.label, Quality.entries.map { it.label }) {
+                SettingChoiceRow(AppIcons.Sliders, "Quality", "Higher means larger files", s.quality.label, Quality.entries.map { it.label }, enabled = !st.busy) {
                     s.quality = Quality.entries[it]; st.quality = s.quality; refresh() }
                 SettingChoiceRow(AppIcons.Codec, "Codec", if (Exporter.hasEncoder("video/hevc")) "HEVC is smaller at the same quality" else "No HEVC encoder on this phone",
-                    if (s.codec == Codec.HEVC) "HEVC" else "H.264", Codec.entries.map { it.label }, divider = false) { s.codec = Codec.entries[it]; st.codec = s.codec; refresh() }
+                    if (s.codec == Codec.HEVC) "HEVC" else "H.264", Codec.entries.map { it.label }, divider = false, enabled = !st.busy) { s.codec = Codec.entries[it]; st.codec = s.codec; refresh() }
             }
 
             SettingsGroup("Colour & bit depth") {
@@ -198,7 +206,8 @@ fun SettingsScreen(st: AppState, s: Settings, luts: LutManager) {
             }
 
             SettingsGroup("Files") {
-                SettingRow(AppIcons.Folder, "Save to", "Videos in Movies, photos in Pictures", s.folder, onClick = { folderDialog = true })
+                SettingRow(AppIcons.Folder, "Save to", if (locked) LOCKED_WHILE_EXPORTING else "Videos in Movies, photos in Pictures", s.folder,
+                    onClick = if (locked) null else ({ folderDialog = true }))
                 SettingRow(AppIcons.Info, "Keep recording date & location",
                     if (s.preserveMeta) "Exports sort next to the original in your gallery" else "Off: exports are dated today, with no location",
                     onClick = { s.preserveMeta = !s.preserveMeta; refresh() }, trailing = { Switch(s.preserveMeta, { s.preserveMeta = it; refresh() }) })
@@ -257,11 +266,12 @@ fun SettingsScreen(st: AppState, s: Settings, luts: LutManager) {
     if (customDefault) SqueezeDialog(s.defaultSqueeze, onDismiss = { customDefault = false }) { value ->
         s.defaultSqueeze = value; if (!st.squeezeChosen) st.newClipSqueeze = value; customDefault = false; refresh()
     }
-    if (folderDialog) {
+    if (folderDialog && !locked) {
         var name by remember { mutableStateOf(s.folder) }
+        val shown = name.trim().ifEmpty { s.folder }
         AlertDialog(onDismissRequest = { folderDialog = false }, title = { Text("Save to folder") },
             text = { OutlinedTextField(name, { name = it.replace(Regex("[^A-Za-z0-9_ -]"), "") }, singleLine = true,
-                prefix = { Text("Movies/") }, shape = RoundedCornerShape(12.dp)) },
+                supportingText = { Text("Videos: Movies/$shown\nPhotos: Pictures/$shown") }, shape = RoundedCornerShape(12.dp)) },
             confirmButton = { TextButton(onClick = { if (name.isNotBlank()) s.folder = name.trim(); folderDialog = false; refresh() }) { Text("Save") } },
             dismissButton = { TextButton(onClick = { folderDialog = false }) { Text("Cancel") } })
     }
@@ -278,6 +288,9 @@ fun SettingsScreen(st: AppState, s: Settings, luts: LutManager) {
 fun LutLibraryScreen(st: AppState, luts: LutManager, onBack: () -> Unit) {
     val c = MaterialTheme.colorScheme
     var renaming by remember { mutableStateOf<LutEntry?>(null) }
+    var deleting by remember { mutableStateOf<LutEntry?>(null) }
+    // A running export may still read a LUT, so none can be deleted until it's done.
+    val locked = st.busy || st.photoBusy
     var msg by remember { mutableStateOf<Pair<String, Boolean>?>(null) }   // text, isError
     val importLuts = rememberLutImporter(st, luts) { r -> msg = r.summary to (r.added.isEmpty() && r.failed.isNotEmpty()) }
     Column(Modifier.fillMaxSize()) {
@@ -293,17 +306,30 @@ fun LutLibraryScreen(st: AppState, luts: LutManager, onBack: () -> Unit) {
             val m = msg
             if (st.lutLoading) LoadingRow("Importing LUTs…")
             else if (m != null) Text(m.first, color = if (m.second) c.error else c.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            if (locked && st.lutList.isNotEmpty()) Text("LUTs can't be deleted while exporting.", style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant)
             if (st.lutList.isEmpty()) Text("No LUTs yet.", style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant)
             else SettingsGroup("${st.lutList.size} LUT${if (st.lutList.size == 1) "" else "s"}") {
                 st.lutList.forEachIndexed { i, l ->
                     SettingRow(AppIcons.Palette, l.name, st.videos.count { st.lutFor(it) == l.id }.let { n -> if (n == 0) null else if (st.videos.size == 1) "In use" else "Used by $n clip${if (n == 1) "" else "s"}" }, tint = Warm, divider = i < st.lutList.size - 1,
                         trailing = { Row {
                             TextButton(onClick = { renaming = l }) { Text("Rename") }
-                            TextButton(onClick = { luts.delete(l.id); LutThumbs.forget(l.id); st.forgetLut(l.id); st.lutList = luts.list() }) { Text("Delete", color = c.error) }
+                            TextButton(onClick = { deleting = l }, enabled = !locked) { Text("Delete", color = if (locked) c.onSurface.copy(alpha = 0.38f) else c.error) }
                         } })
                 }
             }
         }
+    }
+    deleting?.let { l ->
+        val used = st.videos.count { st.lutFor(it) == l.id } + st.photos.count { st.lookOf(it).lutId == l.id }
+        AlertDialog(onDismissRequest = { deleting = null },
+            title = { Text("Delete ${l.name}?") },
+            text = { Text("It's removed from the app's library" + (if (used > 0) " and from the ${if (used == 1) "clip or photo" else "$used clips and photos"} using it" else "") +
+                ". The original .cube file isn't affected.") },
+            confirmButton = { TextButton(onClick = {
+                deleting = null
+                if (!st.busy && !st.photoBusy) { luts.delete(l.id); LutThumbs.forget(l.id); st.forgetLut(l.id); st.lutList = luts.list() }
+            }) { Text("Delete", color = c.error) } },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } })
     }
     renaming?.let { l ->
         var name by remember { mutableStateOf(l.name) }
@@ -349,14 +375,15 @@ fun AccentPicker(current: Accent, onPick: (Accent) -> Unit) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             options.forEach { a ->
                 val on = a == current
-                Box(Modifier.size(38.dp).clip(CircleShape)
+                // 38 dp swatch in a 48 dp touch target.
+                Box(Modifier.minimumInteractiveComponentSize().size(38.dp).clip(CircleShape)
                     .border(2.dp, if (on) c.onSurface else Color.Transparent, CircleShape)
+                    .clickable { onPick(a) }
+                    .semantics { contentDescription = a.label + if (on) ", selected" else "" }
                     .padding(4.dp).clip(CircleShape)
                     .background(if (a == Accent.DYNAMIC) androidx.compose.ui.graphics.Brush.sweepGradient(
                         listOf(Color(0xFF5AA9FF), Color(0xFF4FD8A4), Color(0xFFFFB454), Color(0xFFFF7FA3), Color(0xFF5AA9FF)))
-                        else androidx.compose.ui.graphics.SolidColor(Color(a.argb)))
-                    .clickable { onPick(a) }
-                    .semantics { contentDescription = a.label + if (on) ", selected" else "" },
+                        else androidx.compose.ui.graphics.SolidColor(Color(a.argb))),
                     contentAlignment = Alignment.Center) {
                     if (on) Icon(AppIcons.Check, null, Modifier.size(16.dp),
                         tint = if (a == Accent.DYNAMIC || Color(a.argb).luminance() > 0.45f) Color(0xFF0B0D10) else Color.White)

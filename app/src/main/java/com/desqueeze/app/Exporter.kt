@@ -1,9 +1,7 @@
 package com.desqueeze.app
 
-import android.content.ContentValues
 import android.content.Context
-import android.media.MediaCodecList
-import android.media.MediaFormat
+import android.net.Uri
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
@@ -20,13 +18,26 @@ import androidx.media3.effect.SingleColorLut
 import androidx.media3.transformer.*
 import androidx.media3.transformer.ExportResult as ExportResult_
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.math.roundToInt
+
+/** Settings an export uses, read once when it starts: changing Settings mid-batch can't change later clips. */
+data class ExportConfig(val quality: Quality, val codec: Codec, val folder: String, val keepHdr: Boolean,
+                        val tenBit: Boolean, val preserveMeta: Boolean) {
+    companion object {
+        fun of(s: Settings) = ExportConfig(s.quality, s.codec, s.folder, s.keepHdr, s.tenBit, s.preserveMeta)
+    }
+}
 
 data class ExportJob(val video: VideoInfo, val squeeze: Float, val lutId: String?, val lutStrength: Float,
     /** Colour controls (after the LUT) and edge crop (fraction cut from each edge, scaled back to fill). */
@@ -34,7 +45,11 @@ data class ExportJob(val video: VideoInfo, val squeeze: Float, val lutId: String
     val orientation: Orientation = Orientation.AUTO, val direction: Direction = Direction.AUTO,
     /** Start/end in ms, or null for the whole clip. */
     val trim: Pair<Long, Long>? = null,
-    val format: OutFormat = OutFormat.ORIGINAL, val fill: Boolean = false, val res: OutRes = OutRes.AUTO) {
+    val format: OutFormat = OutFormat.ORIGINAL, val fill: Boolean = false, val res: OutRes = OutRes.AUTO,
+    /** Settings snapshot taken when the export started; null reads the live Settings. */
+    val cfg: ExportConfig? = null,
+    /** The clip's LUT, loaded when the export started, so deleting it from the library mid-batch can't change this clip. */
+    val lut: LutManager.CubeLut? = null) {
     val geo get() = geometry(video, squeeze, orientation, direction)
     val lengthMs get() = trim?.let { (a, b) -> b - a } ?: video.durationMs
 }
@@ -48,6 +63,8 @@ data class ExportResult(val name: String, val width: Int, val height: Int, val n
 @OptIn(UnstableApi::class)
 class Exporter(private val ctx: Context, private val settings: Settings, private val luts: LutManager) {
 
+    private fun cfgOf(job: ExportJob) = job.cfg ?: ExportConfig.of(settings)
+
     /** Tagged: the picture is encoded in its own pixel grid (no stretch), so only the encoder's limits can shrink it. */
     fun taggedSize(g: Geometry, fps: Float, mime: String): Triple<Int, Int, String?> = fitToEncoder(g.dispW, g.dispH, mime, fps)
 
@@ -57,60 +74,87 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
     }
 
     /** Bitrate Re-encode will request for this size (also used for size estimates). */
-    fun bitrateFor(w: Int, h: Int, fps: Float, mime: String): Long {
+    fun bitrateFor(w: Int, h: Int, fps: Float, mime: String, quality: Quality = settings.quality): Long {
         val f = if (fps > 0) fps else 30f
-        var bitrate = (w.toLong() * h * f * settings.quality.bitsPerPixel).toLong()
+        var bitrate = (w.toLong() * h * f * quality.bitsPerPixel).toLong()
         if (mime == MimeTypes.VIDEO_H264) bitrate = (bitrate * 1.5).toLong()
         val cap = maxOf(4_000_000L, minOf(DeviceCaps.maxBitrate(mime).toLong(), 200_000_000L))
         return bitrate.coerceIn(4_000_000L, cap)
     }
 
     /**
-     * Shrinks (keeping shape) until a hardware encoder really accepts the size: alignment,
-     * width/height limits AND the clip's frame rate are all checked by the codec itself.
+     * Shrinks (keeping shape) until a hardware encoder really accepts the size (alignment and width/height limits,
+     * checked by the codec itself). Encoding isn't real-time, so the clip's frame rate only counts up to 60 fps; if no
+     * size passes even that, sizes are checked without a frame rate. The last resort is only used when the encoder
+     * confirms nothing at all, and says so.
      */
     fun fitToEncoder(w0: Int, h0: Int, mime: String, fps: Float, maxW: Int = Int.MAX_VALUE): Triple<Int, Int, String?> {
-        val f = if (fps > 0) fps.toDouble() else 30.0
+        val f = (if (fps > 0) fps.toDouble() else 30.0).coerceAtMost(60.0)
         if (w0 <= maxW && DeviceCaps.supports(mime, w0, h0, f)) return Triple(w0, h0, null)
-        var s = minOf(1f, maxW.toFloat() / w0)
-        while (s > 0.2f) {
-            // Exact (even) size first, so the shape is kept exactly (multiples of 16 turned 1080 into 1072);
-            // then multiples of 16 for encoders that insist on them.
-            for ((w, h) in listOf(even(w0 * s) to even(h0 * s), align16(w0 * s) to align16(h0 * s)))
-                if (w <= maxW && DeviceCaps.supports(mime, w, h, f)) return Triple(w, h, "Scaled to ${w}×${h} to fit this phone's encoder (shape kept).")
-            s -= 0.005f
+        val s0 = minOf(1f, maxW.toFloat() / w0)
+        fun search(minS: Float, ok: (Int, Int) -> Boolean): Pair<Int, Int>? {
+            var s = s0
+            while (s > minS) {
+                // Exact (even) size first, so the shape is kept exactly (multiples of 16 turned 1080 into 1072);
+                // then multiples of 16 for encoders that insist on them.
+                for ((w, h) in listOf(even(w0 * s) to even(h0 * s), align16(w0 * s) to align16(h0 * s)))
+                    if (w in 2..maxW && h >= 2 && ok(w, h)) return w to h
+                s -= 0.005f
+            }
+            return null
         }
-        return Triple(align16(w0 * 0.5f), align16(h0 * 0.5f), "Scaled down to fit this phone's encoder.")
+        val fit = search(0.2f) { w, h -> DeviceCaps.supports(mime, w, h, f) } ?: search(0.05f) { w, h -> DeviceCaps.supportsSize(mime, w, h) }
+        if (fit != null) {
+            val (w, h) = fit
+            return Triple(w, h, if (w == w0 && h == h0) null else "Scaled to ${w}×${h} to fit this phone's encoder (shape kept).")
+        }
+        val w = align16(w0 * 0.5f); val h = align16(h0 * 0.5f)
+        return Triple(w, h, "This phone's encoder didn't confirm any size for this clip, so ${w}×${h} was tried.")
     }
 
     private data class Attempt(val mime: String, val w: Int, val h: Int, val note: String?)
 
-    /** Tries the best settings first, then progressively safer ones if the encoder refuses. */
+    /** A finished encode: the saved file's real name and how long the encode itself took (not the gallery copy). */
+    private class Done(val name: String, val encodeSecs: Double)
+
+    /** Checks the calling coroutine's job, for blocking loops that can't suspend. */
+    private suspend fun cancelFlag(): () -> Boolean {
+        val j = currentCoroutineContext()[Job]
+        return { j?.isActive == false }
+    }
+
     /**
-     * [interruptible]: a failure after the encode was already under way is reported as [Interrupted] (another app took
-     * the phone's video hardware, e.g. a video playing in a floating window) instead of falling back to a smaller size,
-     * another codec or 8-bit. The caller then waits and runs the clip again with the same settings.
+     * Tries the best settings first, then progressively safer ones if the encoder refuses.
+     * [interruptible]: a failure that looks like another app taking the phone's video hardware (e.g. a video playing in
+     * a floating window) is reported as [Interrupted] instead of falling back to a smaller size, another codec or 8-bit.
+     * The caller then waits and runs the clip again with the same settings.
      */
-    suspend fun export(job0: ExportJob, onProgress0: (Int) -> Unit, tagged: Boolean = false, interruptible: Boolean = false): ExportResult {
-        var maxP = 0
-        val onProgress: (Int) -> Unit = { p -> if (p > maxP) maxP = p; onProgress0(p) }
-        fun midRun(e: Throwable): Boolean = interruptible && (maxP >= 2 || Interrupted.looksLikeInterruption(e))
+    suspend fun export(job0: ExportJob, onProgress0: (Int) -> Unit, tagged: Boolean = false, interruptible: Boolean = false): ExportResult =
+        // Planning reads the codec list and LUTs; none of that belongs on the main thread.
+        withContext(Dispatchers.Default) { exportOn(job0, onProgress0, tagged, interruptible) }
+
+    private suspend fun exportOn(job0: ExportJob, onProgress0: (Int) -> Unit, tagged: Boolean, interruptible: Boolean): ExportResult {
+        val maxP = AtomicInteger(0)   // furthest progress of the current attempt, for the log
+        val onProgress: (Int) -> Unit = { p -> maxP.accumulateAndGet(p) { a, b -> maxOf(a, b) }; onProgress0(p) }
+        // Only codec errors that look like a reclaimed codec are interruptions; any other failure falls back as usual.
+        fun midRun(e: Throwable): Boolean = interruptible && Interrupted.looksLikeInterruption(e)
+        val cfg = cfgOf(job0)
         // Tagged never reframes: formats need the picture stretched into a new frame.
-        val job = if (tagged) job0.copy(format = OutFormat.ORIGINAL, fill = false, res = OutRes.AUTO) else job0
+        val job = (if (tagged) job0.copy(format = OutFormat.ORIGINAL, fill = false, res = OutRes.AUTO) else job0).copy(cfg = cfg)
         val hevcOk = hasEncoder(MimeTypes.VIDEO_H265)
-        val first = if (settings.codec == Codec.HEVC && hevcOk) MimeTypes.VIDEO_H265 else MimeTypes.VIDEO_H264
+        val first = if (cfg.codec == Codec.HEVC && hevcOk) MimeTypes.VIDEO_H265 else MimeTypes.VIDEO_H264
         val other = if (first == MimeTypes.VIDEO_H265) MimeTypes.VIDEO_H264 else if (hevcOk) MimeTypes.VIDEO_H265 else null
         val g = job.geo
         val (w0, h0) = if (tagged) g.dispW to g.dispH else reencodeTarget(g, job.format, job.res); val fps = job.video.fps
-        val started = System.nanoTime()
+        fun pixels(a: Attempt) = a.w.toLong() * a.h * (job.lengthMs / 1000.0 * (if (fps > 0) fps else 30f))
 
         val attempts = mutableListOf<Attempt>()
-        suspend fun add(mime: String, maxW: Int, extra: String?) {
-            val (w, h, n) = withContext(Dispatchers.Default) { fitToEncoder(w0, h0, mime, fps, maxW) }
+        fun add(mime: String, maxW: Int, extra: String?) {
+            val (w, h, n) = fitToEncoder(w0, h0, mime, fps, maxW)
             if (attempts.none { it.mime == mime && it.w == w && it.h == h })
                 attempts += Attempt(mime, w, h, listOfNotNull(n, extra).joinToString(" ").ifEmpty { null })
         }
-        add(first, Int.MAX_VALUE, if (first == MimeTypes.VIDEO_H264 && settings.codec == Codec.HEVC) "No HEVC encoder; used H.264." else null)
+        add(first, Int.MAX_VALUE, if (first == MimeTypes.VIDEO_H264 && cfg.codec == Codec.HEVC) "No HEVC encoder; used H.264." else null)
         add(first, 3840, null)
         if (other != null) add(other, 3840, "Saved as ${if (other == MimeTypes.VIDEO_H265) "HEVC" else "H.264"} because the first encoder refused.")
         add(MimeTypes.VIDEO_H264, 1920, "Saved at reduced size because larger sizes were refused by this phone.")
@@ -121,38 +165,61 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
         // 10-bit clips (log, normal 10-bit, and HLG / HDR10 when Keep HDR is on): our own 10-bit pipeline first, at the best HEVC size.
         // Anything it can't do falls through to the regular export below, which is 8-bit for these clips.
         var tenBitNote: String? = null
-        if (TenBitPipeline.appliesTo(job.video, settings)) {
-            val a = attempts.firstOrNull { it.mime == MimeTypes.VIDEO_H265 }
-            if (a != null) try {
-                Diag.step("10-bit: start ${a.w}x${a.h}")
-                val rep = runTenBit(job, a, onProgress, tagged)
-                Speed.recordEncode(ctx, a.w.toLong() * a.h * (job.lengthMs / 1000.0 * (if (fps > 0) fps else 30f)), (System.nanoTime() - started) / 1e9)
-                val main10 = rep.profile == null || rep.profile == android.media.MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10 ||
-                    rep.profile == android.media.MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10
-                return ExportResult(outName(job, tagged), a.w, a.h, listOfNotNull(
-                    if (tagged) taggedNote(job, a) else null,
-                    if (main10) "10-bit HEVC (Main 10)" + (job.video.footage.hdr?.takeIf { settings.keepHdr }?.let { ", kept as $it." } ?: ".") else "Encoded with the 10-bit pipeline, but the encoder reported profile ${rep.profile}.",
-                    if (!rep.yuvSampling) "This phone's graphics driver converted the colours itself, which may limit precision to 8-bit." else null,
-                    a.note).joinToString(" "))
-            } catch (e: kotlinx.coroutines.CancellationException) { throw e
-            } catch (e: Throwable) {
-                val why = (e.message ?: e.javaClass.simpleName).replace("\n", " ").take(160)
-                Diag.step("10-bit failed at $maxP%: $why")
-                if (midRun(e)) throw Interrupted(e)
-                tenBitNote = "10-bit export didn't work on this phone ($why), so this clip was saved in 8-bit. You can turn 10-bit off in Settings."
-                onProgress(0)
-            }
+        val a10 = if (TenBitPipeline.appliesTo(job.video, cfg)) attempts.firstOrNull { it.mime == MimeTypes.VIDEO_H265 } else null
+        // The 10-bit pipeline copies audio as-is; audio an MP4 can't carry (e.g. PCM) would be lost there, while the
+        // regular export converts it to AAC. Keeping the sound wins.
+        val audioProblem = if (a10 != null) withContext(Dispatchers.IO) { TenBitPipeline.audioProblem(ctx, job.video.uri) } else null
+        if (a10 != null && audioProblem != null) {
+            Diag.step("10-bit skipped: $audioProblem audio can't be muxed into MP4")
+            tenBitNote = "Saved in 8-bit so the sound is kept: this clip's $audioProblem audio can't go into a 10-bit MP4 on this phone, " +
+                "and the 8-bit export converts it to AAC. Lossless keeps both 10-bit and the original audio."
+        } else if (a10 != null) {
+            val a = a10
+            val tmp = File(ctx.cacheDir, "export10_${System.nanoTime()}.mp4")
+            try {
+                maxP.set(0)
+                val t0 = System.nanoTime()
+                // Only the pipeline is allowed to fall back to 8-bit; saving below reports its own errors.
+                val rep: TenBitPipeline.Report? = try {
+                    Diag.step("10-bit: start ${a.w}x${a.h}")
+                    encodeTenBit(job, a, tmp, onProgress)
+                } catch (e: CancellationException) { throw e
+                } catch (e: Throwable) {   // includes running out of memory: the regular export uses far less
+                    val why = (e.message ?: e.javaClass.simpleName).replace("\n", " ").take(160)
+                    Diag.step("10-bit failed at ${maxP.get()}%: $why")
+                    if (midRun(e)) throw Interrupted(e)
+                    tenBitNote = "10-bit export didn't work on this phone ($why), so this clip was saved in 8-bit. You can turn 10-bit off in Settings."
+                    onProgress(0)
+                    null
+                }
+                if (rep != null) {
+                    val secs = (System.nanoTime() - t0) / 1e9
+                    val cancelled = cancelFlag()
+                    val name = withContext(Dispatchers.IO) { saveOutput(tmp, job, tagged, cancelled) }
+                    Diag.step("Saved")
+                    Speed.recordEncode(ctx, pixels(a), secs)
+                    val main10 = rep.profile == null || rep.profile == android.media.MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10 ||
+                        rep.profile == android.media.MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10
+                    return ExportResult(name, a.w, a.h, listOfNotNull(
+                        if (tagged) taggedNote(job, a) else null,
+                        if (main10) "10-bit HEVC (Main 10)" + (job.video.footage.hdr?.takeIf { cfg.keepHdr }?.let { ", kept as $it." } ?: ".") else "Encoded with the 10-bit pipeline, but the encoder reported profile ${rep.profile}.",
+                        if (!rep.yuvSampling) "This phone's graphics driver converted the colours itself, which may limit precision to 8-bit." else null,
+                        rep.audioDropped?.let { "The audio ($it) couldn't be kept: an MP4 can't carry it on this phone. Turn 10-bit off in Settings to have it converted to AAC, or use Lossless." },
+                        a.note).joinToString(" "))
+                }
+            } finally { tmp.delete() }
         }
         for ((i, a) in attempts.withIndex()) {
             try {
+                maxP.set(0)
                 Diag.step("Attempt ${i + 1}: ${a.mime} ${a.w}x${a.h}")
-                runOnce(job, a, onProgress, tagged)
-                Speed.recordEncode(ctx, a.w.toLong() * a.h * (job.lengthMs / 1000.0 * (if (fps > 0) fps else 30f)), (System.nanoTime() - started) / 1e9)
-                return ExportResult(outName(job, tagged), a.w, a.h,
+                val done = runOnce(job, a, onProgress, tagged)
+                Speed.recordEncode(ctx, pixels(a), done.encodeSecs)
+                return ExportResult(done.name, a.w, a.h,
                     listOfNotNull(if (tagged) taggedNote(job, a) else null, tenBitNote, a.note, if (i > 0) "First choice failed (${lastError?.code}); retried automatically." else null)
                         .joinToString(" ").ifEmpty { null })
             } catch (e: ExportFailure) {
-                Diag.step("Attempt ${i + 1} failed at $maxP%: ${e.message?.replace("\n", " ")}")
+                Diag.step("Attempt ${i + 1} failed at ${maxP.get()}%: ${e.message?.replace("\n", " ")}")
                 lastError = e
                 if (midRun(e)) throw Interrupted(e)
                 if (!e.retriable) throw e
@@ -164,25 +231,28 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
 
     /** Lossless: copy the file and tag it with the pixel aspect ratio. No re-encoding at all. */
     suspend fun exportLossless(job: ExportJob, onProgress: (Int) -> Unit): ExportResult = withContext(Dispatchers.IO) {
+        val cfg = cfgOf(job)
+        val cancelled = cancelFlag()
         val ext = job.video.name.substringAfterLast('.', "mp4").lowercase().let { if (it == "mov") "mov" else "mp4" }
         val name = outName(job.copy(format = OutFormat.ORIGINAL)).removeSuffix(".mp4") + ".$ext" // formats need Re-encode
         Diag.step("Lossless: start, output $name")
         val g = job.geo; val t0 = System.nanoTime()
         // Trim first (copying the compressed samples, no re-encode), then tag the result.
         var trimmed: LosslessTrim.Result? = null
-        try {
+        val saved = try {
             val src = job.trim?.let { (a, b) ->
                 Diag.step("Lossless trim ${a}..${b} ms")
-                trimmed = LosslessTrim.trim(ctx, job.video.uri, ((job.video.rotation % 360) + 360) % 360, a, b) { p -> onProgress(p / 2) }
-                android.net.Uri.fromFile(trimmed!!.file)
+                val t = LosslessTrim.trim(ctx, job.video.uri, ((job.video.rotation % 360) + 360) % 360, a, b, cancelled) { p -> onProgress(p / 2) }
+                trimmed = t
+                Uri.fromFile(t.file)
             } ?: job.video.uri
             val half = if (trimmed != null) 50 else 0
             // An untrimmed copy keeps the file's own metadata; a trimmed one is rebuilt, so date and location are written back.
-            val meta = sourceMeta(job)
-            saveStream(if (trimmed != null) name.replace(".$ext", ".mp4") else name,
+            val meta = sourceMeta(job, cfg)
+            saveStream(cfg, if (trimmed != null) name.replace(".$ext", ".mp4") else name,
                 if (trimmed == null && ext == "mov") "video/quicktime" else "video/mp4", meta?.takenMs) { out ->
                 PaspWriter.write(ctx, src, out, job.squeeze, g.storedHorizontal,
-                    if (g.extraRotation != 0) g.rotation else null, if (trimmed != null) meta?.header else null) { p -> onProgress(half + p * (100 - half) / 100) }
+                    if (g.extraRotation != 0) g.rotation else null, if (trimmed != null) meta?.header else null, cancelled) { p -> onProgress(half + p * (100 - half) / 100) }
             }
         } finally { trimmed?.file?.delete() }
         Speed.recordCopy(ctx, job.video.sizeBytes * job.lengthMs / maxOf(1L, job.video.durationMs), (System.nanoTime() - t0) / 1e9)
@@ -190,14 +260,16 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
         val (a0, b0) = PaspWriter.ratio(job.squeeze)
         val (hs, vs) = if (g.storedHorizontal) a0 to b0 else b0 to a0
         val t = trimmed
-        ExportResult(if (t != null) name.replace(".$ext", ".mp4") else name, g.dispW, g.dispH,
+        ExportResult(saved.name, g.dispW, g.dispH,
             "Lossless: original pixels kept, tagged $hs:$vs pixel aspect" + (if (g.extraRotation != 0) ", shown rotated ${g.rotation}°" else "") +
                 ". Displays as ${g.outW}×${g.outH}." +
-                (if (t != null) " Trimmed ${fmtDuration(t.actualStartMs)}–${fmtDuration(t.actualEndMs)} (starts on the nearest keyframe)." else ""))
+                (if (t != null) " Trimmed ${fmtDuration(t.actualStartMs)}–${fmtDuration(t.actualEndMs)} (starts on the nearest keyframe)." else "") +
+                (t?.notes?.takeIf { it.isNotEmpty() }?.joinToString(" ", prefix = " ") ?: ""))
     }
 
     private fun outName(job: ExportJob, tagged: Boolean = false) =
-        "${job.video.name.substringBeforeLast('.')}_DESQUEEZED_${"%.2f".format(job.squeeze).trimEnd('0').trimEnd('.')}X" +
+        // Locale.ROOT: a decimal comma ("1,33") must never end up in file names.
+        "${job.video.name.substringBeforeLast('.')}_DESQUEEZED_${String.format(Locale.ROOT, "%.2f", job.squeeze).trimEnd('0').trimEnd('.')}X" +
             job.format.suffix + (if (tagged) "_TAGGED" else "") + (if (job.trim != null) "_TRIM" else "") + ".mp4"
 
     private fun taggedNote(job: ExportJob, a: Attempt): String {
@@ -210,8 +282,8 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
 
     /** The source's recording date and location, when "Keep recording date & location" is on and the file has them. */
     private class SourceMeta(val header: PaspWriter.Meta, val takenMs: Long?)
-    private fun sourceMeta(job: ExportJob): SourceMeta? {
-        if (!settings.preserveMeta) return null
+    private fun sourceMeta(job: ExportJob, cfg: ExportConfig): SourceMeta? {
+        if (!cfg.preserveMeta) return null
         val mmr = android.media.MediaMetadataRetriever()
         return try {
             mmr.setDataSource(ctx, job.video.uri)
@@ -226,20 +298,23 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
         } catch (_: Exception) { null } finally { runCatching { mmr.release() } }
     }
 
-    /** Re-encoded file into the gallery, with the source's date and location, and (Tagged) the pixel-aspect tag. */
-    private fun saveOutput(tmp: File, job: ExportJob, tagged: Boolean) {
-        val meta = sourceMeta(job)
-        if (!tagged) {
-            if (meta == null) return saveToGallery(tmp, outName(job))
-            try {
-                Diag.step("Writing recording date/location")
-                saveStream(outName(job), "video/mp4", meta.takenMs) { out ->
-                    PaspWriter.write(ctx, android.net.Uri.fromFile(tmp), out, null, meta = meta.header) { }
-                }
-            } finally { tmp.delete() }
-            return
-        }
+    /**
+     * Re-encoded file into the gallery, with the source's date and location, and (Tagged) the pixel-aspect tag.
+     * Returns the saved file's real name. [tmp] is always deleted.
+     */
+    private fun saveOutput(tmp: File, job: ExportJob, tagged: Boolean, cancelled: () -> Boolean): String {
+        val cfg = cfgOf(job)
         try {
+            val meta = sourceMeta(job, cfg)
+            if (!tagged) {
+                if (meta == null) return saveStream(cfg, outName(job), "video/mp4", null) { out ->
+                    tmp.inputStream().use { MediaSave.copy(it, out, cancelled) }
+                }.name
+                Diag.step("Writing recording date/location")
+                return saveStream(cfg, outName(job), "video/mp4", meta.takenMs) { out ->
+                    PaspWriter.write(ctx, Uri.fromFile(tmp), out, null, meta = meta.header, cancelled = cancelled) { }
+                }.name
+            }
             // Our pipelines bake rotation into the pixels; still read it back, so the tag goes on the right stored axis.
             val rot = android.media.MediaMetadataRetriever().run {
                 try { setDataSource(tmp.absolutePath); extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0 }
@@ -247,13 +322,14 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
             }
             val storedHorizontal = (!job.geo.vertical) != (rot % 180 != 0)
             Diag.step("Tagging: squeeze ${job.squeeze}, stored ${if (storedHorizontal) "horizontal" else "vertical"}, rotation $rot")
-            saveStream(outName(job, true), "video/mp4", meta?.takenMs) { out ->
-                PaspWriter.write(ctx, android.net.Uri.fromFile(tmp), out, job.squeeze, storedHorizontal, null, meta?.header) { }
-            }
+            return saveStream(cfg, outName(job, true), "video/mp4", meta?.takenMs) { out ->
+                PaspWriter.write(ctx, Uri.fromFile(tmp), out, job.squeeze, storedHorizontal, null, meta?.header, cancelled) { }
+            }.name
         } finally { tmp.delete() }
     }
 
-    private suspend fun runOnce(job: ExportJob, a: Attempt, onProgress: (Int) -> Unit, tagged: Boolean = false) {
+    private suspend fun runOnce(job: ExportJob, a: Attempt, onProgress: (Int) -> Unit, tagged: Boolean = false): Done {
+        val cfg = cfgOf(job)
         val effects = mutableListOf<Effect>()
         // Edge crop first (same fraction from every edge, so the shape is kept); the sizes below scale it back up.
         if (job.crop > 0f) { val c = (job.crop * 2f).coerceAtMost(0.8f); effects += Crop(-1f + c, 1f - c, -1f + c, 1f - c) }
@@ -274,78 +350,93 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
         lookCube(job)?.let { effects += SingleColorLut.createFromCube(it.toArgbCube(1f)) }
 
         // Never more than the encoder says it can do (some refuse to start otherwise).
-        val bitrate = bitrateFor(a.w, a.h, job.video.fps, a.mime)
+        val bitrate = bitrateFor(a.w, a.h, job.video.fps, a.mime, cfg.quality)
 
         val tmp = File(ctx.cacheDir, "export_${System.nanoTime()}.mp4")
-        val isHdr = job.video.isHdr
-        val media = MediaItem.Builder().setUri(job.video.uri).apply {
-            job.trim?.let { (a, b) ->
-                setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setStartPositionMs(a).setEndPositionMs(b).build())
-            }
-        }.build()
-        val item = EditedMediaItem.Builder(media).setEffects(Effects(listOf(), effects)).build()
-        val composition = Composition.Builder(EditedMediaItemSequence(item))
-            .setHdrMode(if (isHdr && settings.keepHdr) Composition.HDR_MODE_KEEP_HDR
-                        else Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
-            .build()
-
-        suspendCancellableCoroutine<Unit> { cont ->
-            val main = Handler(Looper.getMainLooper())
-            main.post {
-                val encoderFactory = DefaultEncoderFactory.Builder(ctx)
-                    .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(bitrate.toInt()).build())
-                    .setEnableFallback(true).build()
-                lateinit var poll: Runnable
-                val t = Transformer.Builder(ctx)
-                    .setVideoMimeType(a.mime)
-                    .setEncoderFactory(encoderFactory)
-                    .addListener(object : Transformer.Listener {
-                        override fun onCompleted(c: Composition, r: ExportResult_) { main.removeCallbacks(poll); if (cont.isActive) cont.resume(Unit) }
-                        override fun onError(c: Composition, r: ExportResult_, e: ExportException) {
-                            main.removeCallbacks(poll); tmp.delete()
-                            if (cont.isActive) cont.resumeWithException(ExportFailure(e, a, bitrate))
-                        }
-                    }).build()
-                val holder = ProgressHolder()
-                poll = Runnable {
-                    if (t.getProgress(holder) == Transformer.PROGRESS_STATE_AVAILABLE) onProgress(holder.progress)
-                    main.postDelayed(poll, 300)
-                }
-                cont.invokeOnCancellation { main.post { t.cancel(); main.removeCallbacks(poll); tmp.delete() } }
-                Diag.step("Transformer start: ${bitrate / 1_000_000} Mbps, hdr=$isHdr")
-                t.start(composition, tmp.absolutePath)
-                main.post(poll)
-            }
-        }
-        onProgress(100)
-        Diag.step("Encoded; saving to gallery")
-        withContext(Dispatchers.IO) { saveOutput(tmp, job, tagged) }
-        Diag.step("Saved")
-    }
-
-    /** 10-bit pipeline (see [TenBitPipeline]) into a temp file, then into the gallery like the regular export. */
-    private suspend fun runTenBit(job: ExportJob, a: Attempt, onProgress: (Int) -> Unit, tagged: Boolean = false): TenBitPipeline.Report {
-        val tmp = File(ctx.cacheDir, "export10_${System.nanoTime()}.mp4")
         try {
-            val lut = withContext(Dispatchers.IO) { lookCube(job) }
-            val spec = TenBitPipeline.Spec(job.video, job.geo, a.w, a.h, job.format, job.fill, job.trim, lut, 1f,
-                bitrateFor(a.w, a.h, job.video.fps, MimeTypes.VIDEO_H265), job.crop, keepHdr = job.video.isHdr && settings.keepHdr)
-            val rep = withContext(Dispatchers.IO) {
-                val scope = this
-                val pipe = TenBitPipeline(ctx).apply { isCancelled = { !scope.isActive } }
-                var last = -1
-                pipe.run(spec, tmp) { p -> if (p != last) { last = p; onProgress(p) } }
+            val isHdr = job.video.isHdr
+            val media = MediaItem.Builder().setUri(job.video.uri).apply {
+                job.trim?.let { (a, b) ->
+                    setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setStartPositionMs(a).setEndPositionMs(b).build())
+                }
+            }.build()
+            val item = EditedMediaItem.Builder(media).setEffects(Effects(listOf(), effects)).build()
+            val composition = Composition.Builder(EditedMediaItemSequence(item))
+                .setHdrMode(if (isHdr && cfg.keepHdr) Composition.HDR_MODE_KEEP_HDR
+                            else Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
+                .build()
+
+            val t0 = System.nanoTime()
+            suspendCancellableCoroutine<Unit> { cont ->
+                val main = Handler(Looper.getMainLooper())
+                main.post {
+                    val encoderFactory = DefaultEncoderFactory.Builder(ctx)
+                        .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(bitrate.toInt()).build())
+                        .setEnableFallback(true).build()
+                    lateinit var poll: Runnable
+                    val t = Transformer.Builder(ctx)
+                        .setVideoMimeType(a.mime)
+                        .setEncoderFactory(encoderFactory)
+                        .addListener(object : Transformer.Listener {
+                            override fun onCompleted(c: Composition, r: ExportResult_) { main.removeCallbacks(poll); if (cont.isActive) cont.resume(Unit) }
+                            override fun onError(c: Composition, r: ExportResult_, e: ExportException) {
+                                main.removeCallbacks(poll); tmp.delete()
+                                if (cont.isActive) cont.resumeWithException(ExportFailure(e, a, bitrate))
+                            }
+                        }).build()
+                    val holder = ProgressHolder()
+                    poll = Runnable {
+                        if (t.getProgress(holder) == Transformer.PROGRESS_STATE_AVAILABLE) onProgress(holder.progress)
+                        main.postDelayed(poll, 300)
+                    }
+                    cont.invokeOnCancellation { main.post { t.cancel(); main.removeCallbacks(poll); tmp.delete() } }
+                    Diag.step("Transformer start: ${bitrate / 1_000_000} Mbps, hdr=$isHdr")
+                    t.start(composition, tmp.absolutePath)
+                    main.post(poll)
+                }
             }
-            Diag.step("10-bit: encoded with ${rep.encoder}, YUV sampling=${rep.yuvSampling}, profile=${rep.profile}, ${spec.bitrate / 1_000_000} Mbps; saving")
-            withContext(Dispatchers.IO) { saveOutput(tmp, job, tagged) }
+            val secs = (System.nanoTime() - t0) / 1e9
+            onProgress(100)
+            Diag.step("Encoded; saving to gallery")
+            val cancelled = cancelFlag()
+            val name = withContext(Dispatchers.IO) { saveOutput(tmp, job, tagged, cancelled) }
             Diag.step("Saved")
-            return rep
+            return Done(name, secs)
         } finally { tmp.delete() }
     }
 
+    /** 10-bit pipeline (see [TenBitPipeline]) into [tmp]. Saving is left to the caller, so only pipeline failures fall back to 8-bit. */
+    private suspend fun encodeTenBit(job: ExportJob, a: Attempt, tmp: File, onProgress: (Int) -> Unit): TenBitPipeline.Report {
+        val cfg = cfgOf(job)
+        val lut = withContext(Dispatchers.IO) { lookCube(job) }
+        val spec = TenBitPipeline.Spec(job.video, job.geo, a.w, a.h, job.format, job.fill, job.trim, lut, 1f,
+            bitrateFor(a.w, a.h, job.video.fps, MimeTypes.VIDEO_H265, cfg.quality), job.crop, keepHdr = job.video.isHdr && cfg.keepHdr)
+        val rep = withContext(Dispatchers.IO) {
+            val scope = this
+            val pipe = TenBitPipeline(ctx).apply { isCancelled = { !scope.isActive } }
+            var last = -1
+            pipe.run(spec, tmp) { p -> if (p != last) { last = p; onProgress(p) } }
+        }
+        Diag.step("10-bit: encoded with ${rep.encoder}, YUV sampling=${rep.yuvSampling}, profile=${rep.profile}, ${spec.bitrate / 1_000_000} Mbps" +
+            (rep.audioDropped?.let { ", audio dropped ($it)" } ?: "") + "; saving")
+        return rep
+    }
+
     /** LUT (at its strength) + colour controls as one cube; null when the clip has neither. */
-    private fun lookCube(job: ExportJob): LutManager.CubeLut? =
-        LookBuilder.build(job.lutId?.let { luts.load(it) }, job.lutStrength, job.color)
+    private fun lookCube(job: ExportJob): LutManager.CubeLut? {
+        val id = job.lutId
+        val lut = if (id == null || job.lutStrength <= 0f) null else job.lut ?: loadLut(id)
+        return LookBuilder.build(lut, job.lutStrength, job.color)
+    }
+
+    /**
+     * A clip's LUT for exporting. A LUT deleted from the library is a clear error for that clip, never a silent export
+     * without it. Blocking (reads the file the first time); call off the main thread.
+     */
+    fun loadLut(id: String): LutManager.CubeLut = try { luts.load(id) } catch (e: java.io.FileNotFoundException) {
+        throw IllegalStateException("This clip's LUT is no longer in your LUT library, so the clip wasn't exported. " +
+            "Pick a LUT again (or No LUT) and export it again.", e)
+    }
 
     /** Carries the real cause so the user (and we) can see exactly what the phone rejected. */
     private class ExportFailure(e: ExportException, a: Attempt, bitrate: Long) : Exception(
@@ -360,29 +451,10 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
         )
     }
 
-    /** Copies into Movies/<folder> via MediaStore. Original is never touched. */
-    private fun saveToGallery(tmp: File, name: String) {
-        try { saveStream(name, "video/mp4") { out -> tmp.inputStream().use { it.copyTo(out, 1 shl 20) } } }
-        finally { tmp.delete() }
-    }
-
-    private fun saveStream(name: String, mime: String, takenMs: Long? = null, write: (java.io.OutputStream) -> Unit) {
-        val r = ctx.contentResolver
-        val values = ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, name)
-            put(MediaStore.Video.Media.MIME_TYPE, mime)
-            put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/" + settings.folder)
-            put(MediaStore.Video.Media.IS_PENDING, 1)
-            // Galleries sort by this; without it a re-encoded clip shows up under the day it was exported.
-            takenMs?.let { put(MediaStore.Video.Media.DATE_TAKEN, it) }
-        }
-        val uri = r.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: throw Exception("Couldn't create the output file. Is storage full?")
-        try {
-            r.openOutputStream(uri)!!.use { write(it) }
-            values.clear(); values.put(MediaStore.Video.Media.IS_PENDING, 0); r.update(uri, values, null, null)
-            lastSaved = uri
-        } catch (e: Throwable) { r.delete(uri, null, null); throw e } // no half-written files left behind
-    }
+    /** Copies into Movies/<folder> via MediaStore (original never touched); returns where it landed and its real name. */
+    private fun saveStream(cfg: ExportConfig, name: String, mime: String, takenMs: Long?, write: (java.io.OutputStream) -> Unit): MediaSave.Saved =
+        MediaSave.save(ctx, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, Environment.DIRECTORY_MOVIES + "/" + cfg.folder, name, mime, takenMs, write)
+            .also { lastSaved = it.uri }
 
     /** The most recently saved output (exports run one at a time), for "Play" after exporting. */
     @Volatile var lastSaved: android.net.Uri? = null
@@ -406,6 +478,9 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
         fun align16(f: Float) = maxOf(16, (f.toInt() / 16) * 16)
         fun hasEncoder(mime: String) = DeviceCaps.infos
             .any { it.isEncoder && it.supportedTypes.any { t -> t.equals(mime, true) } }
+
+        /** Removes temp files a killed export left in the cache (see [MediaSave.sweepTemp]); call off the main thread at startup. */
+        fun sweepTemp(ctx: Context) = MediaSave.sweepTemp(ctx)
     }
 }
 

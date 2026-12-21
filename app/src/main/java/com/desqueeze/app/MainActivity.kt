@@ -3,7 +3,6 @@ package com.desqueeze.app
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
-import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -38,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -61,23 +61,36 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        val settings = Settings(this); val luts = LutManager(this)
+        val app = applicationContext
+        val settings = Settings(app); val luts = LutManager(app)
+        Diag.init(app)
+        SessionStore.init(app)
         // One state per process: an export running in the background is still here when you come back.
+        val fresh = ExportController.state == null
         val state = ExportController.state ?: AppState(settings, luts).also { ExportController.state = it }
-        if (ExportController.exporter == null) ExportController.exporter = Exporter(applicationContext, settings, luts)
+        if (ExportController.exporter == null) ExportController.exporter = Exporter(app, settings, luts)
         this.settings = settings; this.state = state
-        handleShare(intent)
-        Diag.init(this)
-        val crashFile = java.io.File(filesDir, "last_crash.txt")
-        if (crashFile.exists()) { state.crashLog = crashFile.readText(); crashFile.delete(); Diag.previousExit(this) }
-        else state.crashLog = Diag.previousExit(this)
-        val previous = Thread.getDefaultUncaughtExceptionHandler()
-        Thread.setDefaultUncaughtExceptionHandler { t, e ->
-            try {
-                crashFile.writeText(Diag.header(this) + "\n\nThread: ${t.name}\n\nLast export steps:\n" + Diag.lastSteps() +
-                    "\n\n" + e.stackTraceToString().take(6000))
-            } catch (_: Throwable) {}
-            previous?.uncaughtException(t, e)
+        // A new process: bring back the batch Android may have closed in the background (imports wait for it).
+        if (fresh) SessionStore.startRestore(app, state, ExportController.scope) else SessionStore.markRestored()
+        // After a restart the share was already handled by the earlier instance (its file grants are gone too).
+        if (savedInstanceState == null) handleShare(intent)
+        lifecycleScope.launch { SessionStore.autosave(app, state) }
+        if (!processStarted) {
+            processStarted = true
+            installCrashHandler(app)
+            // Reading the last crash or Android's exit record touches files and system services: not on the main thread.
+            lifecycleScope.launch {
+                val log = withContext(Dispatchers.IO) {
+                    // Temp files of an export Android killed mid-way (nothing can be exporting yet in a new process).
+                    try { Exporter.sweepTemp(app) } catch (_: Throwable) {}
+                    try {
+                        val crashFile = java.io.File(app.filesDir, CRASH_FILE)
+                        if (crashFile.exists()) { val t = crashFile.readText(); crashFile.delete(); Diag.previousExit(app); t }
+                        else Diag.previousExit(app)
+                    } catch (_: Throwable) { null }
+                }
+                if (log != null) state.crashLog = log
+            }
         }
         setContent {
             val dark = when (state.theme) { ThemeMode.DARK -> true; ThemeMode.LIGHT -> false; else -> isSystemInDarkTheme() }
@@ -98,7 +111,7 @@ class MainActivity : ComponentActivity() {
                         val fwd = targetState.ordinal > initialState.ordinal
                         smoothSlide(fwd, 8)
                     }) { s ->
-                        if (s == Screen.Main) MainScreen(this@MainActivity, state, settings, luts)
+                        if (s == Screen.Main) MainScreen(state, settings, luts)
                         // Settings-type pages stay a comfortable reading width on tablets and in landscape.
                         else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                             Box(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
@@ -119,6 +132,29 @@ class MainActivity : ComponentActivity() {
     private lateinit var settings: Settings
     private lateinit var state: AppState
 
+    override fun onStop() {
+        super.onStop()
+        SessionStore.saveNow(this, state)
+    }
+
+    companion object {
+        private const val CRASH_FILE = "last_crash.txt"
+        /** The crash handler and the previous-exit check run once per process, not on every activity start. */
+        private var processStarted = false
+
+        /** Writes a crash report for the next start. Holds only the application context. */
+        private fun installCrashHandler(app: android.content.Context) {
+            val previous = Thread.getDefaultUncaughtExceptionHandler()
+            Thread.setDefaultUncaughtExceptionHandler { t, e ->
+                try {
+                    java.io.File(app.filesDir, CRASH_FILE).writeText(Diag.header(app) + "\n\nThread: ${t.name}\n\nLast export steps:\n" +
+                        Diag.lastSteps() + "\n\n" + e.stackTraceToString().take(6000))
+                } catch (_: Throwable) {}
+                previous?.uncaughtException(t, e)
+            }
+        }
+    }
+
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent); setIntent(intent); handleShare(intent)
     }
@@ -138,16 +174,14 @@ class MainActivity : ComponentActivity() {
             (contentResolver.getType(u) ?: intent.type)?.startsWith("image/") == true }
         if (videos.isNotEmpty()) {
             state.screen = Screen.Main; state.step = Step.Clips
-            importClips(this, state, settings, videos, append = state.videos.isNotEmpty())
+            // Added to the batch (a restored or running batch is kept; with no clips this is the same as replacing).
+            importClips(this, state, settings, videos, append = true)
         }
         if (images.isNotEmpty()) {
             state.screen = Screen.Photos
             lifecycleScope.launch { addPhotos(this@MainActivity, state, images) }
         }
     }
-
-    fun keepScreenOn(on: Boolean) =
-        if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 }
 
 /* ---------------------------------------------------------------- Main */
@@ -292,32 +326,51 @@ fun SqueezeChips(st: AppState) {
         }
     }
     AnimatedVisibility(st.customSqueeze || !presetMatch) {
-        var text by remember(st.squeeze) { mutableStateOf("%.2f".format(st.squeeze)) }
+        // The text is the user's while they type: it's only rewritten when the factor changes elsewhere (slider,
+        // another clip) or when the field loses focus, so "1." or "1,5" can be typed without being reformatted.
+        var text by remember { mutableStateOf(fmtFactor(st.squeeze)) }
+        var focused by remember { mutableStateOf(false) }
+        LaunchedEffect(st.squeeze) {
+            val typed = parseFactor(text)
+            if (typed == null || Math.round(typed * 100) / 100f != st.squeeze) { if (!focused || typed != null) text = fmtFactor(st.squeeze) }
+        }
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 10.dp)) {
             Slider(st.squeeze, { st.squeeze = Math.round(it * 100) / 100f; st.squeezeChosen = true },
                 valueRange = 1f..3f, enabled = !st.busy, modifier = Modifier.weight(1f))
             Spacer(Modifier.width(12.dp))
-            OutlinedTextField(text, { t -> text = t; t.toFloatOrNull()?.takeIf { it in 1f..3f }?.let { st.squeeze = it; st.squeezeChosen = true } },
-                Modifier.width(96.dp), singleLine = true, enabled = !st.busy, suffix = { Text("×") }, textStyle = LocalTextStyle.current.merge(Mono),
+            OutlinedTextField(text, { t -> text = t; parseFactor(t)?.let { st.squeeze = Math.round(it * 100) / 100f; st.squeezeChosen = true } },
+                Modifier.width(96.dp).onFocusChanged { f ->
+                    if (focused && !f.isFocused) text = fmtFactor(st.squeeze)
+                    focused = f.isFocused
+                }, singleLine = true, enabled = !st.busy, suffix = { Text("×") }, textStyle = LocalTextStyle.current.merge(Mono),
+                isError = parseFactor(text) == null,
                 shape = RoundedCornerShape(12.dp), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
         }
     }
 }
 
+/** A squeeze factor as typed: "1.5" or "1,5", from 1.00 to 3.00; null otherwise. */
+fun parseFactor(t: String): Float? = t.trim().replace(',', '.').toFloatOrNull()?.takeIf { it in 1f..3f }
+/** A factor for a text field, always with a dot (it's parsed back with [parseFactor]). */
+fun fmtFactor(f: Float): String = String.format(java.util.Locale.ROOT, "%.2f", f)
+
 /** Starts exporting every clip in the background (keeps running with the screen off or in another app). */
-fun startExport(ctx: android.content.Context, st: AppState, exporter: Exporter) = ExportController.start(ctx, st, exporter)
+fun startExport(ctx: android.content.Context, st: AppState, exporter: Exporter, only: Set<Uri>? = null) =
+    ExportController.start(ctx, st, exporter, only = only)
 
 /** Reads clips (from the picker or "Share to De-Squeeze") and adds them to the list. */
 fun importClips(ctx: android.content.Context, st: AppState, settings: Settings, uris: List<Uri>, append: Boolean) {
     if (uris.isEmpty()) return
+    val app = ctx.applicationContext   // the import can outlive the screen that started it
     ExportController.scope.launch {
+        SessionStore.awaitRestore()   // a restored batch comes first, then these are added or replace it
         st.status = ""
         st.importing = 0 to uris.size
         val errs = mutableListOf<String>()
         val found = try {
             withContext(Dispatchers.IO) {
                 uris.mapIndexedNotNull { i, u ->
-                    val r = try { VideoProbe.probe(ctx, u) } catch (e: Exception) { errs += (e.message ?: "Couldn't read this file"); null }
+                    val r = try { VideoProbe.probe(app, u) } catch (e: Exception) { errs += (e.message ?: "Couldn't read this file"); null }
                     withContext(Dispatchers.Main) { st.importing = (i + 1) to uris.size }
                     r
                 }
@@ -328,6 +381,12 @@ fun importClips(ctx: android.content.Context, st: AppState, settings: Settings, 
         val known = if (append) st.videos.map { it.uri }.toSet() else emptySet()
         val fresh = found.filter { it.uri !in known }
         val before = if (append) st.videos.size else 0
+        // Replacing the batch: the old clips' edits go with them (a clip picked again starts fresh).
+        if (!append) {
+            val keep = fresh.map { it.uri }.toSet()
+            st.videos.forEach { old -> st.forgetClip(st.keyOf(old)); if (old.uri !in keep && st.photos.none { it.uri == old.uri }) SessionStore.release(old.uri) }
+            st.formatSwitch = null; st.preflight = null
+        }
         st.videos = (if (append) st.videos else emptyList()) + fresh
         if (fresh.isNotEmpty()) { st.selected = before.coerceAtMost(st.videos.size - 1); st.memory.positionMs = 0 }
         if (!st.busy) st.results = emptyList()
@@ -420,8 +479,8 @@ fun ToggleRow(label: String, detail: String?, value: Boolean, onChange: (Boolean
 @Composable
 fun SqueezeDialog(initial: Float, onDismiss: () -> Unit, onDone: (Float) -> Unit) {
     var value by remember { mutableFloatStateOf(initial.coerceIn(1f, 3f)) }
-    var text by remember { mutableStateOf("%.2f".format(value)) }
-    val valid = text.replace(',', '.').toFloatOrNull()?.takeIf { it in 1f..3f }
+    var text by remember { mutableStateOf(fmtFactor(value)) }
+    val valid = parseFactor(text)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Default squeeze factor") },
@@ -430,8 +489,8 @@ fun SqueezeDialog(initial: Float, onDismiss: () -> Unit, onDone: (Float) -> Unit
                 Text("Used for every new clip until you pick another factor.", style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(fmtSqueeze(value), style = MaterialTheme.typography.headlineMedium.merge(Mono), color = MaterialTheme.colorScheme.primary)
-                Slider(value, { value = Math.round(it * 100) / 100f; text = "%.2f".format(value) }, valueRange = 1f..3f)
-                OutlinedTextField(text, { t -> text = t; t.replace(',', '.').toFloatOrNull()?.takeIf { it in 1f..3f }?.let { value = it } },
+                Slider(value, { value = Math.round(it * 100) / 100f; text = fmtFactor(value) }, valueRange = 1f..3f)
+                OutlinedTextField(text, { t -> text = t; parseFactor(t)?.let { value = it } },
                     singleLine = true, suffix = { Text("×") }, isError = valid == null, shape = RoundedCornerShape(12.dp),
                     supportingText = { Text(if (valid == null) "Enter a value from 1.00 to 3.00" else "1.00 to 3.00") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), textStyle = LocalTextStyle.current.merge(Mono))

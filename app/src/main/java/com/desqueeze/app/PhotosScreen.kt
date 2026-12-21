@@ -26,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -47,9 +48,15 @@ enum class PhotoStep(val label: String) { Photos("Photos"), Edit("Edit"), Export
 /** Preview images of one photo: with the look, without it, and as shot. */
 class PhotoPreview(val after: ImageBitmap, val plain: ImageBitmap, val original: ImageBitmap)
 
+/** The editor decodes each photo once at this size; the settings are applied to that copy. */
+private const val PREVIEW_MAX_SIDE = 1600
+/** Decoding for the preview ignores crop and squeeze (they're applied when rendering), so one decode fits every edit. */
+private val PREVIEW_DECODE_LOOK = PhotoLook(1f, false, null, 1f, ColorAdjust(), 0f)
+
 /** Adds photos to the batch, with a progress bar (reads only their headers, so it's quick). */
 suspend fun addPhotos(ctx: android.content.Context, st: AppState, uris: List<android.net.Uri>) {
     if (uris.isEmpty()) return
+    SessionStore.awaitRestore()   // photos restored after a restart come first
     st.photoImporting = 0 to uris.size
     try {
         val items = mutableListOf<PhotoItem>()
@@ -58,8 +65,10 @@ suspend fun addPhotos(ctx: android.content.Context, st: AppState, uris: List<and
             st.photoImporting = (i + 1) to uris.size
         }
         val had = st.photos.isNotEmpty()
+        val hadDng = st.photos.any { it.isDng }
         st.photos = (st.photos + items).distinctBy { it.uri.toString() }
-        if (items.any { it.isDng } && st.photos.none { it.isDng && it !in items }) st.photoFormat = PhotoFormat.DNG
+        if (items.any { it.isDng } && !hadDng) st.photoFormat = PhotoFormat.DNG
+        st.normalizePhotoFormat()
         if (!had && st.photos.isNotEmpty()) { st.photoSel = 0; st.photoStep = PhotoStep.Edit }
     } finally { st.photoImporting = null }
 }
@@ -81,25 +90,30 @@ private fun startPhotoExport(ctx: android.content.Context, st: AppState, setting
     list.forEach { p ->
         val out = if (p.isDng && fmt == PhotoFormat.DNG) "DNG" else if (fmt == PhotoFormat.PNG) "PNG" else "JPEG"
         st.photoRuns += ClipRun(p.name, ExportMode.REENCODE, waitLabel = out,
-            num = if (st.photos.size > 1) st.photos.indexOfFirst { it.uri == p.uri } + 1 else 0)
+            num = if (st.photos.size > 1) st.photos.indexOfFirst { it.uri == p.uri } + 1 else 0, key = p.uri.toString())
     }
     ExportController.scope.launch {
         val exporter = PhotoExporter(app, settings, luts)
         val notes = mutableListOf<String>()
-        for ((i, p) in list.withIndex()) {
-            if (st.photoCancel) { st.photoRuns[i] = st.photoRuns[i].copy(state = RunState.FAILED, note = "Cancelled"); continue }
-            st.photoRuns[i] = st.photoRuns[i].copy(state = RunState.RUNNING, pct = 50)
-            try {
-                val r = withContext(Dispatchers.IO) { exporter.export(p, st.lookOf(p), fmt) }
-                st.photoRuns[i] = st.photoRuns[i].copy(state = RunState.DONE, pct = 100, note = "${r.width} × ${r.height}")
-                notes += "✓  ${r.name}" + (r.note?.let { "\n    $it" } ?: "")
-            } catch (e: Throwable) {
-                st.photoRuns[i] = st.photoRuns[i].copy(state = RunState.FAILED, note = (e.message ?: e.javaClass.simpleName).take(80))
-                notes += "✗  ${p.name}: ${e.message ?: e.javaClass.simpleName}"
+        try {
+            for ((i, p) in list.withIndex()) {
+                if (st.photoCancel) { st.photoRuns[i] = st.photoRuns[i].copy(state = RunState.FAILED, note = "Cancelled"); continue }
+                st.photoRuns[i] = st.photoRuns[i].copy(state = RunState.RUNNING, pct = 50)
+                try {
+                    // Cancel also stops the photo being saved (nothing of it is kept).
+                    val r = withContext(Dispatchers.IO) { exporter.export(p, st.lookOf(p), fmt, cancelled = { st.photoCancel }) }
+                    st.photoRuns[i] = st.photoRuns[i].copy(state = RunState.DONE, pct = 100, note = "${r.width} × ${r.height}")
+                    notes += "✓  ${r.name}" + (r.note?.let { "\n    $it" } ?: "")
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    if (!st.photoCancel) throw e   // the job itself was cancelled: not this photo's failure
+                    st.photoRuns[i] = st.photoRuns[i].copy(state = RunState.FAILED, note = "Cancelled")
+                } catch (e: Throwable) {
+                    st.photoRuns[i] = st.photoRuns[i].copy(state = RunState.FAILED, note = (e.message ?: e.javaClass.simpleName).take(80))
+                    notes += "✗  ${p.name}: ${e.message ?: e.javaClass.simpleName}"
+                }
+                st.photoProgress = (i + 1f) / list.size
             }
-            st.photoProgress = (i + 1f) / list.size
-        }
-        st.photoResults = notes; st.photoBusy = false
+        } finally { st.photoResults = notes; st.photoBusy = false }
     }
     // Keeps saving going (DNG work can take a while) if you switch apps or the screen turns off.
     ExportController.keepAlive(app)
@@ -111,6 +125,7 @@ fun PhotosScreen(st: AppState, settings: Settings, luts: LutManager, onBack: () 
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        SessionStore.persist(ctx, uris)   // so the batch can be restored after Android closes the app
         scope.launch { addPhotos(ctx, st, uris) }
     }
     val pick = { picker.launch(arrayOf("image/*")) }
@@ -184,9 +199,9 @@ private fun PhotoProgressPanel(st: AppState) {
         Spacer(Modifier.height(8.dp))
         OutlinedButton(onClick = { st.photoCancel = true }, enabled = !st.photoCancel,
             modifier = Modifier.fillMaxWidth().height(52.dp), shape = androidx.compose.foundation.shape.CircleShape) {
-            Text(if (st.photoCancel) "Stopping after this photo…" else "Cancel")
+            Text(if (st.photoCancel) "Stopping…" else "Cancel")
         }
-        Text("Saved photos stay saved; cancelling skips the rest.", style = MaterialTheme.typography.labelSmall, color = c.onSurfaceVariant,
+        Text("Saved photos stay saved; cancelling stops the current one and skips the rest.", style = MaterialTheme.typography.labelSmall, color = c.onSurfaceVariant,
             modifier = Modifier.padding(top = 6.dp))
     }
 }
@@ -215,15 +230,11 @@ private fun PhotosPage(st: AppState, luts: LutManager, pick: () -> Unit) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     st.photos.forEachIndexed { i, p ->
                         PhotoRow(st, luts, p, selected = i == st.photoSel, onClick = { st.photoSel = i; st.photoStep = PhotoStep.Edit },
-                            onRemove = if (st.photoBusy) null else ({
-                                st.photoLooks.remove(p.uri.toString())
-                                st.removePhoto(i)
-                            }))
+                            onRemove = if (st.photoBusy) null else ({ st.removePhoto(i) }))
                     }
                 }
             }
-            TextButton(onClick = { st.photos = emptyList(); st.photoLooks.clear(); st.photoResults = emptyList(); st.photoRuns.clear() },
-                enabled = !st.photoBusy) { Text("Clear all") }
+            TextButton(onClick = { st.clearPhotos() }, enabled = !st.photoBusy) { Text("Clear all") }
             Text("Tap a photo to edit it. Each photo keeps its own settings; tools have “Apply to all” when you want the same for every photo.",
                 style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant)
         }
@@ -272,7 +283,7 @@ private fun PhotoRow(st: AppState, luts: LutManager, p: PhotoItem, selected: Boo
             Text(summary(p, st.lookOf(p)) { id -> st.lutList.firstOrNull { it.id == id }?.name }, style = MaterialTheme.typography.bodySmall,
                 color = c.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        if (onRemove != null) IconButton(onClick = onRemove) { Icon(AppIcons.Cross, "Remove", Modifier.size(16.dp), tint = c.onSurfaceVariant) }
+        if (onRemove != null) IconButton(onClick = onRemove) { Icon(AppIcons.Cross, "Remove ${p.name}", Modifier.size(16.dp), tint = c.onSurfaceVariant) }
     }
 }
 
@@ -390,15 +401,25 @@ private fun PhotoPreviewBox(st: AppState, luts: LutManager, item: PhotoItem, loo
     val lutCube by produceState<LutManager.CubeLut?>(null, look.lutId) {
         value = look.lutId?.let { id -> withContext(Dispatchers.IO) { runCatching { luts.load(id) }.getOrNull() } }
     }
+    // The photo is decoded once per photo (at preview size, without crop or squeeze, so it doesn't depend on the
+    // settings); every edit only re-renders the look from this copy.
+    var decodeFailed by remember { mutableStateOf(false) }
+    val source by produceState<android.graphics.Bitmap?>(null, item.uri) {
+        value = withContext(Dispatchers.IO) {
+            try { PhotoExporter.decode(ctx, item.uri, PREVIEW_DECODE_LOOK, maxSide = PREVIEW_MAX_SIDE) }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { null }
+        }
+        decodeFailed = value == null
+    }
     // The last preview stays on screen while a new one is made (a thin bar shows it's working).
     var preview by remember { mutableStateOf<PhotoPreview?>(null) }
     var rendering by remember { mutableStateOf(true) }
-    LaunchedEffect(look, lutCube) {
+    LaunchedEffect(look, lutCube, source) {
+        val src = source ?: return@LaunchedEffect
         rendering = true
         if (preview != null) delay(150)   // let sliders settle
         val p = withContext(Dispatchers.Default) {
             runCatching {
-                val src = PhotoExporter.decode(ctx, item.uri, look.copy(crop = 0f, squeeze = 1f), maxSide = 1600)
                 val (w, h) = PhotoExporter.outputSize(src.width, src.height, look)
                 val cube = LookBuilder.build(lutCube, look.lutStrength, look.color)
                 val plain = PhotoExporter.render(src, look, null, w, h)
@@ -406,8 +427,18 @@ private fun PhotoPreviewBox(st: AppState, luts: LutManager, item: PhotoItem, loo
                 PhotoPreview(graded.asImageBitmap(), plain.asImageBitmap(), src.asImageBitmap())
             }.getOrNull()
         }
-        if (p != null) preview = p
         rendering = false
+        if (p != null) {
+            val old = preview
+            preview = p
+            // The replaced images are freed once the new ones are on screen (two frames later), never the shared source.
+            if (old != null) {
+                withFrameNanos { }; withFrameNanos { }
+                listOf(old.after, old.plain).map { it.asAndroidBitmap() }.distinct()
+                    .filter { b -> b !== src && b !== p.after.asAndroidBitmap() && b !== p.plain.asAndroidBitmap() }
+                    .forEach { it.recycle() }
+            }
+        }
     }
     val (outW, outH) = PhotoExporter.outputSize(item.width, item.height, look)
     var holding by remember { mutableStateOf(false) }
@@ -443,7 +474,11 @@ private fun PhotoPreviewBox(st: AppState, luts: LutManager, item: PhotoItem, loo
                     Pill(when { squeezeHeld -> "As shot (holding)"; holding -> "Before (holding)"
                         else -> "De-squeezed ${fmtSqueeze(look.squeeze)} ${if (look.vertical) "↕" else "↔"}" }, accent = !holding)
                 }
-                Box(Modifier.align(Alignment.Center)) { if (shown == null) CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(28.dp)) }
+                Box(Modifier.align(Alignment.Center)) {
+                    if (shown == null && decodeFailed) Text("This photo couldn't be read for the preview.", color = Color.White,
+                        style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(24.dp))
+                    else if (shown == null) CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
+                }
                 Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
                     if (rendering && shown != null) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = c.primary, trackColor = Color.Transparent)
                 }
@@ -519,7 +554,7 @@ private fun PhotoSavePage(st: AppState, settings: Settings, luts: LutManager) {
         Section("Photos") {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 st.photos.forEachIndexed { i, p ->
-                    val run = st.photoRuns.firstOrNull { it.name == p.name }
+                    val run = st.photoRuns.firstOrNull { it.key == p.uri.toString() }
                     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(c.surfaceContainer).padding(10.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         PhotoThumb(p, Modifier.size(width = 64.dp, height = 44.dp).clip(RoundedCornerShape(8.dp)))

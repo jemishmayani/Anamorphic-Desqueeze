@@ -15,8 +15,6 @@ object ScopeMath {
     fun luma(p: Int): Float = (0.2126f * (p shr 16 and 255) + 0.7152f * (p shr 8 and 255) + 0.0722f * (p and 255)) / 255f
 
     class Stats(
-        /** 64 bins, normalized so the tallest is 1. */
-        val histogram: FloatArray,
         /** Percent of pixels at or below 2 IRE (crushed) and at or above 98 IRE (clipped). */
         val crushedPct: Float, val clippedPct: Float,
         /** Luma below which 5% / 50% / 95% of the picture sits, in IRE. */
@@ -24,23 +22,21 @@ object ScopeMath {
     )
 
     fun stats(px: IntArray): Stats {
-        val bins = IntArray(64); var crushed = 0; var clipped = 0
+        var crushed = 0; var clipped = 0
         val ire = IntArray(101)
         for (p in px) {
             val y = luma(p)
-            bins[(y * 63.999f).toInt().coerceIn(0, 63)]++
             if (y <= 0.02f) crushed++
             if (y >= 0.98f) clipped++
             ire[(y * 100f + 0.5f).toInt().coerceIn(0, 100)]++
         }
-        val max = (bins.maxOrNull() ?: 1).coerceAtLeast(1).toFloat()
         fun pct(q: Float): Float {
             val target = px.size * q; var acc = 0
             for (i in 0..100) { acc += ire[i]; if (acc >= target) return i.toFloat() }
             return 100f
         }
         val n = px.size.coerceAtLeast(1).toFloat()
-        return Stats(FloatArray(64) { bins[it] / max }, crushed * 100f / n, clipped * 100f / n, pct(0.05f), pct(0.5f), pct(0.95f))
+        return Stats(crushed * 100f / n, clipped * 100f / n, pct(0.05f), pct(0.5f), pct(0.95f))
     }
 
     /**
