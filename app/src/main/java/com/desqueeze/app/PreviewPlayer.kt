@@ -624,6 +624,9 @@ class GlHolder {
 
     fun releaseAll() {
         input?.let { s -> runCatching { player?.clearVideoSurface(s) } }
-        renderer?.release(); renderer = null; player = null
+        // The view may still be attached and drawing its texture here, so leave that texture to the view: it frees it
+        // when its surface is destroyed (handedOver is cleared, so the listener returns true then).
+        renderer?.let { handedOver.clear(); it.release(releaseOut = false) }
+        renderer = null; player = null
     }
 }

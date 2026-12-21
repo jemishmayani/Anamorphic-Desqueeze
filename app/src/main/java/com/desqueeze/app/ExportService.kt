@@ -95,6 +95,7 @@ object ExportController {
                                 }
                                 break
                             } catch (e: Interrupted) {
+                                ensureActive()   // cancelled meanwhile: stop, and keep "Cancelling…" on screen
                                 val wait = if (t == 1) 3000L else 8000L
                                 Diag.step("Clip #$num interrupted (${e.cause?.message?.take(120)}); trying again in ${wait / 1000} s")
                                 val before = st.status

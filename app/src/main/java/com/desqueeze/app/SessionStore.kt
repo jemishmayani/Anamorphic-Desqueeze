@@ -7,6 +7,7 @@ import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -154,8 +155,11 @@ object SessionStore {
         if (restoreJob != null) return
         val c = ctx.applicationContext
         restoreJob = scope.launch {
-            try { restore(c, st) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) {}
-            finally { restored = true }
+            try { restore(c, st) } catch (e: kotlinx.coroutines.CancellationException) { throw e
+            } catch (_: Throwable) {
+                // Keep the saved file aside instead of letting the next autosave replace it with a half-restored batch.
+                withContext(NonCancellable + Dispatchers.IO) { synchronized(lock) { runCatching { File(c.filesDir, FILE).renameTo(File(c.filesDir, "$FILE.bak")) } } }
+            } finally { restored = true }
         }
     }
 
@@ -241,9 +245,8 @@ object SessionStore {
             enumOf<PhotoStep>(j.optString("photoStep"))?.let { st.photoStep = it }
         }
         st.normalizePhotoFormat()
-        // Files that are gone don't need their grants any more.
-        val kept = (found.map { it.uri.toString() } + photos.map { it.uri.toString() }).toSet()
-        (vids + pics).filter { it !in kept }.forEach { release(Uri.parse(it)) }
+        // Files that couldn't be opened are left out, but their read grants are kept: an SD card or a cloud file may
+        // just be unavailable for the moment, and picking it again then works without asking (grants stay capped).
     }
 
     /* ------------------------------------------------------------ JSON helpers */

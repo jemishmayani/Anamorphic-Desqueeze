@@ -152,7 +152,7 @@ class LookRenderer(
      * context, and last the output [out] texture (the view's listener leaves releasing it to us), so it's never freed
      * while an EGL surface still draws into it.
      */
-    fun release() {
+    fun release(releaseOut: Boolean = true) {
         if (released) return
         released = true
         gl.post {
@@ -167,7 +167,7 @@ class LookRenderer(
                 }
             }
             display = EGL14.EGL_NO_DISPLAY; surface = EGL14.EGL_NO_SURFACE; context = EGL14.EGL_NO_CONTEXT
-            runCatching { out.release() }
+            if (releaseOut) runCatching { out.release() }
             thread.quitSafely()
         }
     }

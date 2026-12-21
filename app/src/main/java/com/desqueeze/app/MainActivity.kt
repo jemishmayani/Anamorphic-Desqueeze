@@ -71,7 +71,9 @@ class MainActivity : ComponentActivity() {
         if (ExportController.exporter == null) ExportController.exporter = Exporter(app, settings, luts)
         this.settings = settings; this.state = state
         // A new process: bring back the batch Android may have closed in the background (imports wait for it).
-        if (fresh) SessionStore.startRestore(app, state, ExportController.scope) else SessionStore.markRestored()
+        // Opening the app by sharing clips to it starts a new batch with just those clips, not the old one plus them.
+        val sharing = savedInstanceState == null && intent?.action in setOf(android.content.Intent.ACTION_SEND, android.content.Intent.ACTION_SEND_MULTIPLE)
+        if (fresh && !sharing) SessionStore.startRestore(app, state, ExportController.scope) else SessionStore.markRestored()
         // After a restart the share was already handled by the earlier instance (its file grants are gone too).
         if (savedInstanceState == null) handleShare(intent)
         lifecycleScope.launch { SessionStore.autosave(app, state) }

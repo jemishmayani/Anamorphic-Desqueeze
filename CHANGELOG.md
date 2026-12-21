@@ -2,6 +2,37 @@
 
 All notable changes to Anamorphic De-Squeeze. Newest first.
 
+## v1.45 — 2026-12-22
+
+### Fixed
+- **Cancel really stops the export now.** A Lossless copy or trim kept running after Cancel and still appeared in the gallery, and a new export could start alongside it. The copy stops within moments, the half-written file is removed, and the panel shows "Cancelling…" until it has. The notification's Cancel keeps the app awake until the work has stopped.
+- **Your clips and edits come back after Android closes the app.** On phones short of memory, switching apps could empty the clip list and lose every trim, LUT, crop and squeeze. The session is saved as you work and restored on the next start; clips that were deleted meanwhile are skipped.
+- **No more silent exports from cameras that record PCM audio** (many Sony, Panasonic and Fuji clips). The 10-bit route couldn't carry that audio and dropped it without a word; such clips now go through the route that converts the audio to AAC, and the result says so. A Lossless trim that can't keep the audio, or drops extra tracks, says so too.
+- **Trim no longer crashes** on clips under a second long or with no recorded length; trimming is turned off for them with a short note.
+- **Changing Settings or deleting a LUT during a batch** no longer changes clips still waiting: everything is read when you tap Export. These settings are locked while exporting, and deleting a LUT asks first.
+- A clip that failed the same way every time was retried three times as if another app had interrupted it. Only real interruptions are retried now.
+- The first export with a large LUT could freeze the screen; LUT loading and encoder checks run in the background.
+- Running out of storage while saving no longer re-encodes the whole clip in 8-bit with a misleading "10-bit didn't work" note.
+- 240 fps slow-motion clips were shrunk because the phone was asked whether it could encode them in real time; the size check no longer depends on frame rate.
+- The size and time estimate on the Export step now updates when the recommended method arrives.
+- The custom squeeze box no longer jumps while you type, and accepts a comma as the decimal point.
+- A LUT that can't be loaded shows why instead of "Preparing the LUT…" forever.
+- After an ordinary background close for memory, the app no longer says it "closed unexpectedly".
+- File names no longer contain a comma (2,X) on phones set to languages that use one, and the name shown after saving matches the gallery's when it adds "(1)".
+- "Change clips" asks before replacing a batch, and can add clips instead.
+- "Export failed clips again" now asks for the notification permission and shows the same checks as Export.
+- Photos with the same file name from different folders no longer show each other's results; PNG photos keep their EXIF on Android 10.
+- LUTs written with LUT_3D_INPUT_RANGE (DaVinci Resolve) are read correctly, and broken DOMAIN values are refused with a clear message.
+
+### Changed
+- **Settings keep their scroll position** when you flip a switch.
+- **Smoother previews:** HDR clips no longer flash black while you drag a colour slider; the photo editor decodes each photo once instead of on every slider move; the preview redraws less during playback.
+- **Sharper 10-bit downscales** (4K to 1080p and social formats) with less shimmer on fine detail.
+- **Photo saves use less memory**, scaling very large outputs to what the phone can hold (the result says when).
+- Temporary files left by an interrupted export are cleaned up on the next start.
+- **TalkBack:** the timeline can be scrubbed, the export list grip has its own label, remove buttons name the clip, and small controls have larger touch areas.
+- Releases can no longer be published with a temporary signing key, test and lint reports are kept for every build, and builds of other branches no longer replace the downloadable APK.
+
 ## v1.44 — 2026-12-19
 
 ### Changed
