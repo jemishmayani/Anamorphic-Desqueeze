@@ -2,6 +2,17 @@
 
 All notable changes to Anamorphic De-Squeeze. Newest first.
 
+## v1.46 — 2026-12-24
+
+### Fixed
+- **Clips with PCM sound now export in 10-bit with their sound.** Many Sony, Panasonic, Fuji and Nikon clips record uncompressed (PCM) audio, which an MP4 can't hold, so v1.45 saved them in 8-bit to keep the sound. The sound is now converted to AAC while the picture stays 10-bit, and the two stay in step.
+- **24-bit, 32-bit and floating-point PCM is recognised.** Android hides several kinds of PCM, so the app showed "No audio" for those clips and exported them without sound. The app now reads PCM itself.
+- **A trimmed Lossless copy keeps PCM sound too**, as AAC; before, it came out silent. The picture is still copied untouched, and an untrimmed Lossless copy still keeps the original sound.
+- If a clip's sound is in a format the phone doesn't know, the result says so.
+
+### Changed
+- Updated the video library (Media3) from 1.4.1 to 1.10.1.
+
 ## v1.45 — 2026-12-22
 
 ### Fixed
