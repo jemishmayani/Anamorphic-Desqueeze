@@ -361,7 +361,9 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
                 }
             }.build()
             val item = EditedMediaItem.Builder(media).setEffects(Effects(listOf(), effects)).build()
-            val composition = Composition.Builder(EditedMediaItemSequence(item))
+            // This builder keeps whatever tracks the clip has; naming the tracks up front would add silence to a clip without sound.
+            @Suppress("DEPRECATION")
+            val composition = Composition.Builder(EditedMediaItemSequence.Builder(item).build())
                 .setHdrMode(if (isHdr && cfg.keepHdr) Composition.HDR_MODE_KEEP_HDR
                             else Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
                 .build()
@@ -377,6 +379,11 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
                     val t = Transformer.Builder(ctx)
                         .setVideoMimeType(a.mime)
                         .setEncoderFactory(encoderFactory)
+                        // Android's own muxer, as before. Media3's newer default would copy PCM sound into the MP4 as it is,
+                        // and most phones and apps can't play that; with this one it's converted to AAC.
+                        .setMuxerFactory(FrameworkMuxer.Factory())
+                        // Otherwise Media3 reports each export to Android's own diagnostics.
+                        .setUsePlatformDiagnostics(false)
                         .addListener(object : Transformer.Listener {
                             override fun onCompleted(c: Composition, r: ExportResult_) { main.removeCallbacks(poll); if (cont.isActive) cont.resume(Unit) }
                             override fun onError(c: Composition, r: ExportResult_, e: ExportException) {

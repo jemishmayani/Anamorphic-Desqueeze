@@ -68,7 +68,7 @@ dependencies {
     androidTestImplementation("androidx.test:core:1.6.1")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
-    val media3 = "1.4.1"
+    val media3 = "1.10.1"
     implementation("androidx.media3:media3-transformer:$media3")
     implementation("androidx.media3:media3-effect:$media3")
     implementation("androidx.media3:media3-common:$media3")
