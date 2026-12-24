@@ -234,6 +234,11 @@ default). Log clips are tagged as standard video, which Android's usual video pi
 and graded on the GPU at 16-bit precision and sent to the encoder's Main 10 profile. If the phone refuses any
 step, that clip is saved in 8-bit and the result says why. **Lossless** still keeps the original pixels untouched.
 
+**My camera records PCM (uncompressed) sound. Is it kept?**
+An untrimmed **Lossless** copy keeps it exactly as recorded. Re-encode, Tagged and a trimmed Lossless copy are MP4
+files, which can't reliably hold PCM on Android, so there the sound is converted to high-quality AAC. The picture isn't affected:
+10-bit stays 10-bit. 16-, 24- and 32-bit and floating-point PCM work, with up to 6 channels.
+
 **My camera's log profile isn't detected.**
 Some cameras (many phones and action cams, including the DJI files checked so far) don't record the
 profile name, and files re-saved by companion apps (such as DJI Mimo) may lose it. The app then judges

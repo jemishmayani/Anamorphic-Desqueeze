@@ -100,6 +100,8 @@ fun compatFor(st: AppState, exporter: Exporter, v: VideoInfo, mode0: ExportMode)
         if (v.footage.hdr != null && !st.keepHdrSetting)
             issues += Status.WARN to "HDR will be converted to SDR (Keep HDR is off in Settings)."
     }
+    // An MP4 can't hold PCM; only an untrimmed Lossless copy keeps it.
+    if (v.audio?.contains("PCM") == true && (mode != ExportMode.LOSSLESS || st.trimFor(v) != null)) rows += "Sound" to "${v.audio}, converted to AAC"
     rows += "Result" to (when (issues.maxOfOrNull { it.first.ordinal } ?: 0) { 0 -> "✓ Ready"; 1 -> "⚠ Check before export"; else -> "✗ Won't work as set" })
     return CompatReport(rows, issues)
 }

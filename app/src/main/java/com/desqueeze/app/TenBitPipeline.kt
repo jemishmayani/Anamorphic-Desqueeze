@@ -31,7 +31,7 @@ import kotlin.coroutines.cancellation.CancellationException
  *   MediaExtractor -> HW decoder (10-bit) -> SurfaceTexture
  *   pass 1: YUV -> RGB at source size, sampling the raw 10-bit YUV (GL_EXT_YUV_target) into a 16-bit float texture
  *   pass 2: rotate, de-squeeze stretch, fit/fill into the output frame, 3D LUT -> EGL RGBA 10:10:10:2 window surface
- *   -> HW HEVC encoder in Main 10 profile -> MediaMuxer (audio copied untouched)
+ *   -> HW HEVC encoder in Main 10 profile -> MediaMuxer (audio copied untouched; PCM, which an MP4 can't hold, as AAC)
  *
  * Everything runs on one thread that owns the EGL context. Any failure throws [TenBitUnavailable] or an
  * exception, and the caller falls back to the regular (8-bit) export.
@@ -52,9 +52,10 @@ class TenBitPipeline(private val ctx: Context) {
 
     /**
      * What actually happened, for the diagnostics log and the result note.
-     * [audioDropped]: the source's audio (e.g. "PCM") that the MP4 muxer refused, so the output has no sound.
+     * [audioDropped]: the source's audio (e.g. "AC3") that the MP4 muxer refused, so the output has no sound.
+     * [audioNote]: how PCM sound was converted.
      */
-    data class Report(val encoder: String, val yuvSampling: Boolean, val profile: Int?, val audioDropped: String? = null)
+    data class Report(val encoder: String, val yuvSampling: Boolean, val profile: Int?, val audioDropped: String? = null, val audioNote: String? = null)
 
     /** Checked once per frame; true stops the export. */
     var isCancelled: () -> Boolean = { false }
@@ -64,15 +65,21 @@ class TenBitPipeline(private val ctx: Context) {
         val encoderName = findMain10Encoder() ?: throw TenBitUnavailable("No hardware HEVC encoder with the Main 10 profile")
         // Released on every way out, including the early failures below (no video track, unreadable file).
         val vEx = MediaExtractor(); val aEx = MediaExtractor()
-        try { return run(spec, out, onProgress, encoderName, vEx, aEx) }
-        finally { runCatching { vEx.release() }; runCatching { aEx.release() } }
+        var pcm: PcmToAac? = null
+        try {
+            val isPcm = PcmToAac.probe(ctx, spec.video.uri) != null
+            if (isPcm) pcm = PcmToAac.open(ctx, spec.video.uri, (spec.trim?.first ?: 0L) * 1000, spec.trim?.second?.let { it * 1000 } ?: Long.MAX_VALUE)
+            return run(spec, out, onProgress, encoderName, vEx, aEx, isPcm, pcm)
+        } finally { runCatching { vEx.release() }; runCatching { aEx.release() }; runCatching { pcm?.close() } }
     }
 
-    private fun run(spec: Spec, out: File, onProgress: (Int) -> Unit, encoderName: String, vEx: MediaExtractor, aEx: MediaExtractor): Report {
+    /** [isPcm]: the sound is PCM and comes from [pcm] (null when the exported part has none), never from the extractor. */
+    private fun run(spec: Spec, out: File, onProgress: (Int) -> Unit, encoderName: String, vEx: MediaExtractor, aEx: MediaExtractor,
+                    isPcm: Boolean, pcm: PcmToAac?): Report {
         vEx.setDataSource(ctx, spec.video.uri, null); aEx.setDataSource(ctx, spec.video.uri, null)
         val vTrack = (0 until vEx.trackCount).firstOrNull { vEx.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true }
             ?: throw TenBitUnavailable("No video track")
-        val aTrack = (0 until aEx.trackCount).firstOrNull { aEx.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true }
+        val aTrack = if (isPcm) null else (0 until aEx.trackCount).firstOrNull { aEx.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true }
         vEx.selectTrack(vTrack)
         val inFormat = vEx.getTrackFormat(vTrack)
         val inMime = inFormat.getString(MediaFormat.KEY_MIME)!!
@@ -105,12 +112,12 @@ class TenBitPipeline(private val ctx: Context) {
         try {
             // Encoder first: if it refuses Main 10 at this size there's nothing to undo.
             val fps = if (spec.video.fps > 0) spec.video.fps else 30f
-            val encFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_HEVC, spec.outW, spec.outH).apply {
+            val encFormat = MediaFormat.createVideoFormat(testEncoder?.mime ?: MediaFormat.MIMETYPE_VIDEO_HEVC, spec.outW, spec.outH).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                 setInteger(MediaFormat.KEY_BIT_RATE, spec.bitrate.toInt())
                 setFloat(MediaFormat.KEY_FRAME_RATE, fps)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-                setInteger(MediaFormat.KEY_PROFILE, if (hdr10Profile) MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10 else MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10)
+                setInteger(MediaFormat.KEY_PROFILE, testEncoder?.profile ?: if (hdr10Profile) MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10 else MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10)
                 main10Level(encoderName)?.let { setInteger(MediaFormat.KEY_LEVEL, it) }
                 setInteger(MediaFormat.KEY_COLOR_STANDARD, if (standard == MediaFormat.COLOR_STANDARD_BT2020 || hdrTransfer != null) MediaFormat.COLOR_STANDARD_BT2020 else MediaFormat.COLOR_STANDARD_BT709)
                 setInteger(MediaFormat.KEY_COLOR_TRANSFER, hdrTransfer ?: MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
@@ -161,6 +168,7 @@ class TenBitPipeline(private val ctx: Context) {
 
             /** Copies audio samples up to [untilUs] (output time), keeping the two tracks interleaved. */
             fun writeAudio(untilUs: Long) {
+                if (pcm != null && muxerStarted) return pcm.writeTo(mux, muxAudio, untilUs)
                 if (audioDone || !muxerStarted) return
                 val ab = MediaCodec.BufferInfo()
                 while (true) {
@@ -192,7 +200,8 @@ class TenBitPipeline(private val ctx: Context) {
                             val f = enc.outputFormat
                             profileOut = f.intOr(MediaFormat.KEY_PROFILE, -1).takeIf { it >= 0 }
                             muxVideo = mux.addTrack(f)
-                            // Audio the MP4 muxer refuses (e.g. PCM) can't be copied; the report says so (never silently).
+                            if (pcm != null) muxAudio = mux.addTrack(pcm.format)
+                            // Audio the MP4 muxer refuses (e.g. AC-3) can't be copied; the report says so (never silently).
                             if (aFormat != null) muxAudio = runCatching { mux.addTrack(aFormat) }.getOrElse { audioDone = true; audioDropped = audioName(aFormat); -1 }
                             mux.setOrientationHint(0)
                             mux.start(); muxerStarted = true
@@ -268,7 +277,7 @@ class TenBitPipeline(private val ctx: Context) {
             if (!muxerStarted) throw TenBitUnavailable("Encoder produced no video")
             writeAudio(Long.MAX_VALUE)
             onProgress(100)
-            return Report(encoderName, yuv, profileOut, audioDropped)
+            return Report(encoderName, yuv, profileOut, audioDropped, pcm?.note)
         } finally {
             runCatching { decoder?.stop() }; runCatching { decoder?.release() }
             runCatching { encoder?.stop() }; runCatching { encoder?.release() }
@@ -280,8 +289,12 @@ class TenBitPipeline(private val ctx: Context) {
     }
 
     companion object {
+        /** An encoder to use in place of the phone's Main 10 one. For tests only: emulators have no 10-bit HEVC encoder, but do have a 10-bit AV1 one. */
+        internal class TestEncoder(val name: String, val mime: String, val profile: Int)
+        @Volatile internal var testEncoder: TestEncoder? = null
+
         /** Hardware HEVC encoder that lists the Main 10 profile, or null. */
-        fun findMain10Encoder(): String? = DeviceCaps.infos.firstOrNull { ci ->
+        fun findMain10Encoder(): String? = testEncoder?.name ?: DeviceCaps.infos.firstOrNull { ci ->
             ci.isEncoder && ci.isHardwareAccelerated && ci.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_HEVC, true) } &&
                 runCatching { ci.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_HEVC).profileLevels
                     .any { it.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10 } }.getOrDefault(false)
@@ -302,10 +315,11 @@ class TenBitPipeline(private val ctx: Context) {
             tenBit && v.bitDepth >= 10 && (!v.isHdr || (keepHdr && !v.footage.dolbyVision)) && codec == Codec.HEVC && main10Available
 
         /**
-         * The clip's audio (e.g. "PCM") when an MP4 can't carry it as-is, so the 10-bit pipeline would drop it; null when
-         * it can, or there's no audio. Asked of a throwaway muxer (nothing is written). Blocking; call off the main thread.
+         * The clip's audio (e.g. "AC3") when an MP4 can't carry it as-is, so the 10-bit pipeline would drop it; null when
+         * it can, when it's PCM (converted to AAC on the way), or there's no audio. Asked of a throwaway muxer (nothing is written). Blocking; call off the main thread.
          */
         fun audioProblem(ctx: Context, uri: Uri): String? {
+            if (PcmToAac.probe(ctx, uri) != null) return null
             val ex = MediaExtractor()
             var tmp: File? = null; var mux: MediaMuxer? = null
             return try {

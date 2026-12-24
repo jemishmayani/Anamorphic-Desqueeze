@@ -55,6 +55,8 @@ object VideoProbe {
                 if (m.startsWith("audio/") && audio == null) audio = audioLabel(f)
             }
         } catch (_: Exception) { } finally { ex.release() }
+        // Android hides many kinds of PCM, so the clip would look silent; the app reads that sound itself.
+        PcmToAac.probe(ctx, uri)?.let { audio = label(it.label, it.channels, it.sampleRate) }
         val f = vf
         if (f == null && footage.width == null) throw IllegalArgumentException("No video track found in “$name”.")
 
@@ -128,11 +130,12 @@ object VideoProbe {
             m.contains("ac3") -> "AC-3"; m.contains("eac3") -> "E-AC-3"; m.contains("mpeg") -> "MP3"; m.contains("flac") -> "FLAC"
             else -> m.removePrefix("audio/").uppercase()
         }
-        val ch = f.intOrNull(MediaFormat.KEY_CHANNEL_COUNT)
-        val hz = f.intOrNull(MediaFormat.KEY_SAMPLE_RATE)
-        return listOfNotNull(codec, ch?.let { if (it == 1) "mono" else if (it == 2) "stereo" else "$it ch" },
-            hz?.let { "${it / 1000.0} kHz".replace(".0 kHz", " kHz") }).joinToString(", ")
+        return label(codec, f.intOrNull(MediaFormat.KEY_CHANNEL_COUNT), f.intOrNull(MediaFormat.KEY_SAMPLE_RATE))
     }
+
+    private fun label(codec: String, ch: Int?, hz: Int?) =
+        listOfNotNull(codec, ch?.let { if (it == 1) "mono" else if (it == 2) "stereo" else "$it ch" },
+            hz?.let { "${it / 1000.0} kHz".replace(".0 kHz", " kHz") }).joinToString(", ")
 
     private fun MediaFormat.intOrNull(k: String) = if (containsKey(k)) try { getInteger(k) } catch (_: Exception) { null } else null
     private fun MediaFormat.floatOrNull(k: String): Float? = if (!containsKey(k)) null else

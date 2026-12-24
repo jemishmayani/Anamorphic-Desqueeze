@@ -57,7 +57,7 @@ data class ExportResult(val name: String, val width: Int, val height: Int, val n
 
 /**
  * Pipeline: MediaCodec HW decode -> OpenGL ES (Presentation stretch = de-squeeze, optional 3D LUT)
- *           -> MediaCodec HW encode. Audio is passed through untouched (no re-encode) when possible.
+ *           -> MediaCodec HW encode. Audio is passed through untouched (no re-encode) when possible; PCM becomes AAC.
  * Frames are streamed through GPU surfaces, so RAM use stays flat even for long 4K files.
  */
 @OptIn(UnstableApi::class)
@@ -114,8 +114,19 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
 
     private data class Attempt(val mime: String, val w: Int, val h: Int, val note: String?)
 
-    /** A finished encode: the saved file's real name and how long the encode itself took (not the gallery copy). */
-    private class Done(val name: String, val encodeSecs: Double)
+    /** A finished encode: the saved file's real name, how long the encode itself took (not the gallery copy), and how PCM sound was converted. */
+    private class Done(val name: String, val encodeSecs: Double, val soundNote: String?)
+
+    /** Said when the file has a sound track that neither Android nor the app recognises, so the export came out silent. */
+    private fun unheard(job: ExportJob): String? {
+        if (job.video.hasAudio) return null
+        val sound = runCatching {
+            ctx.contentResolver.openFileDescriptor(job.video.uri, "r")?.let { pfd ->
+                android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).channel.use { FootageAnalyzer.trackHandlers(it) }
+            }
+        }.getOrNull().orEmpty().any { it == "soun" }
+        return if (sound) "This clip's sound is in a format this phone doesn't recognise, so it may be missing here. Lossless keeps it." else null
+    }
 
     /** Checks the calling coroutine's job, for blocking loops that can't suspend. */
     private suspend fun cancelFlag(): () -> Boolean {
@@ -166,8 +177,8 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
         // Anything it can't do falls through to the regular export below, which is 8-bit for these clips.
         var tenBitNote: String? = null
         val a10 = if (TenBitPipeline.appliesTo(job.video, cfg)) attempts.firstOrNull { it.mime == MimeTypes.VIDEO_H265 } else null
-        // The 10-bit pipeline copies audio as-is; audio an MP4 can't carry (e.g. PCM) would be lost there, while the
-        // regular export converts it to AAC. Keeping the sound wins.
+        // The 10-bit pipeline copies audio as-is and converts PCM to AAC. Other audio that an MP4 can't carry (e.g. AC-3)
+        // would be lost there, while the regular export converts what the phone can decode. Keeping the sound wins.
         val audioProblem = if (a10 != null) withContext(Dispatchers.IO) { TenBitPipeline.audioProblem(ctx, job.video.uri) } else null
         if (a10 != null && audioProblem != null) {
             Diag.step("10-bit skipped: $audioProblem audio can't be muxed into MP4")
@@ -204,25 +215,32 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
                         if (tagged) taggedNote(job, a) else null,
                         if (main10) "10-bit HEVC (Main 10)" + (job.video.footage.hdr?.takeIf { cfg.keepHdr }?.let { ", kept as $it." } ?: ".") else "Encoded with the 10-bit pipeline, but the encoder reported profile ${rep.profile}.",
                         if (!rep.yuvSampling) "This phone's graphics driver converted the colours itself, which may limit precision to 8-bit." else null,
+                        rep.audioNote, unheard(job),
                         rep.audioDropped?.let { "The audio ($it) couldn't be kept: an MP4 can't carry it on this phone. Turn 10-bit off in Settings to have it converted to AAC, or use Lossless." },
                         a.note).joinToString(" "))
                 }
             } finally { tmp.delete() }
         }
-        for ((i, a) in attempts.withIndex()) {
+        // PCM sound goes through the app's own converter; if that fails, Media3's gets a try before giving up.
+        var ownSound = withContext(Dispatchers.IO) { PcmToAac.probe(ctx, job.video.uri) != null }
+        val queue = ArrayDeque(attempts.withIndex().toList())
+        while (queue.isNotEmpty()) {
+            val (i, a) = queue.first()
             try {
                 maxP.set(0)
                 Diag.step("Attempt ${i + 1}: ${a.mime} ${a.w}x${a.h}")
-                val done = runOnce(job, a, onProgress, tagged)
+                val done = runOnce(job, a, onProgress, tagged, ownSound)
                 Speed.recordEncode(ctx, pixels(a), done.encodeSecs)
                 return ExportResult(done.name, a.w, a.h,
-                    listOfNotNull(if (tagged) taggedNote(job, a) else null, tenBitNote, a.note, if (i > 0) "First choice failed (${lastError?.code}); retried automatically." else null)
+                    listOfNotNull(if (tagged) taggedNote(job, a) else null, tenBitNote, a.note, done.soundNote, unheard(job), if (i > 0) "First choice failed (${lastError?.code}); retried automatically." else null)
                         .joinToString(" ").ifEmpty { null })
             } catch (e: ExportFailure) {
                 Diag.step("Attempt ${i + 1} failed at ${maxP.get()}%: ${e.message?.replace("\n", " ")}")
                 lastError = e
                 if (midRun(e)) throw Interrupted(e)
+                if (ownSound && e.soundFailed) { ownSound = false; onProgress(0); continue }
                 if (!e.retriable) throw e
+                queue.removeFirst()
                 onProgress(0)
             }
         }
@@ -328,7 +346,7 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
         } finally { tmp.delete() }
     }
 
-    private suspend fun runOnce(job: ExportJob, a: Attempt, onProgress: (Int) -> Unit, tagged: Boolean = false): Done {
+    private suspend fun runOnce(job: ExportJob, a: Attempt, onProgress: (Int) -> Unit, tagged: Boolean, ownSound: Boolean): Done {
         val cfg = cfgOf(job)
         val effects = mutableListOf<Effect>()
         // Edge crop first (same fraction from every edge, so the shape is kept); the sizes below scale it back up.
@@ -360,7 +378,7 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
                     setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setStartPositionMs(a).setEndPositionMs(b).build())
                 }
             }.build()
-            val item = EditedMediaItem.Builder(media).setEffects(Effects(listOf(), effects)).build()
+            val item = EditedMediaItem.Builder(media).setEffects(Effects(listOf(), effects)).setRemoveAudio(ownSound).build()
             // This builder keeps whatever tracks the clip has; naming the tracks up front would add silence to a clip without sound.
             @Suppress("DEPRECATION")
             val composition = Composition.Builder(EditedMediaItemSequence.Builder(item).build())
@@ -368,6 +386,8 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
                             else Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
                 .build()
 
+            var soundNote: String? = null
+            val muxers = FrameworkMuxer.Factory()
             val t0 = System.nanoTime()
             suspendCancellableCoroutine<Unit> { cont ->
                 val main = Handler(Looper.getMainLooper())
@@ -381,7 +401,8 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
                         .setEncoderFactory(encoderFactory)
                         // Android's own muxer, as before. Media3's newer default would copy PCM sound into the MP4 as it is,
                         // and most phones and apps can't play that; with this one it's converted to AAC.
-                        .setMuxerFactory(FrameworkMuxer.Factory())
+                        .setMuxerFactory(if (!ownSound) muxers else PcmMuxer.Factory(ctx, job.video.uri, (job.trim?.first ?: 0L) * 1000,
+                            job.trim?.second?.let { it * 1000 } ?: Long.MAX_VALUE, muxers) { soundNote = it })
                         // Otherwise Media3 reports each export to Android's own diagnostics.
                         .setUsePlatformDiagnostics(false)
                         .addListener(object : Transformer.Listener {
@@ -408,7 +429,7 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
             val cancelled = cancelFlag()
             val name = withContext(Dispatchers.IO) { saveOutput(tmp, job, tagged, cancelled) }
             Diag.step("Saved")
-            return Done(name, secs)
+            return Done(name, secs, soundNote)
         } finally { tmp.delete() }
     }
 
@@ -452,6 +473,8 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
             rootCause(e)?.let { " – $it" }.orEmpty(), e,
     ) {
         val code: String = e.errorCodeName
+        /** The PCM converter gave up, not the picture or the storage. */
+        val soundFailed = generateSequence<Throwable>(e) { it.cause }.take(8).any { it is PcmMuxer.SoundFailed }
         val retriable = e.errorCode in setOf(
             ExportException.ERROR_CODE_ENCODER_INIT_FAILED, ExportException.ERROR_CODE_ENCODING_FAILED,
             ExportException.ERROR_CODE_ENCODING_FORMAT_UNSUPPORTED, ExportException.ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED,

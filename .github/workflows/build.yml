@@ -59,6 +59,7 @@ jobs:
           mkdir -p out
           cp app/build/outputs/apk/github/release/*.apk out/AnamorphicDesqueeze.apk
           cp app/build/outputs/bundle/playRelease/*.aab out/AnamorphicDesqueeze-play.aab
+          ls -l out
       - uses: actions/upload-artifact@v4
         with:
           name: AnamorphicDesqueeze

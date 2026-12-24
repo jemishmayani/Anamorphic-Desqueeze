@@ -16,6 +16,7 @@ import kotlin.coroutines.cancellation.CancellationException
  * MP4. Video can only start on a keyframe, so the cut starts at the keyframe at or before [startMs]
  * (usually within a second); it ends shortly after [endMs] so the last frames still decode correctly.
  * Only the first video and audio track are kept; [Result.notes] says what else the source had.
+ * PCM sound, which an MP4 can't hold, is converted to AAC; the picture is still copied untouched.
  */
 object LosslessTrim {
     /** [notes]: tracks the rebuilt file couldn't keep (extra audio, timecode, metadata, audio an MP4 can't carry). */
@@ -26,7 +27,7 @@ object LosslessTrim {
              onProgress: (Int) -> Unit): Result {
         val out = File(ctx.cacheDir, "trim_${System.nanoTime()}.mp4")
         val video = MediaExtractor(); val audio = MediaExtractor()
-        var muxer: MediaMuxer? = null
+        var muxer: MediaMuxer? = null; var pcm: PcmToAac? = null
         try {
             video.setDataSource(ctx, src, null); audio.setDataSource(ctx, src, null)
             var vTrack = -1; var aTrack = -1; var videos = 0; var audios = 0; var others = 0
@@ -45,19 +46,25 @@ object LosslessTrim {
             video.selectTrack(vTrack)
             val vFmt = video.getTrackFormat(vTrack)
             val outV = muxer.addTrack(vFmt)
-            var outA = -1
-            if (aTrack >= 0) {
-                audio.selectTrack(aTrack)
-                outA = try { muxer.addTrack(audio.getTrackFormat(aTrack)) } catch (_: Exception) { -1 } // e.g. PCM in MP4
-            }
-            muxer.start()
-            val notes = droppedNotes(ctx, src, videos, audios, others,
-                if (aTrack >= 0 && outA < 0) audioName(audio.getTrackFormat(aTrack)) else null)
-
             val startUs = startMs * 1000; val endUs = endMs * 1000
             video.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
             val base = video.sampleTime.coerceAtLeast(0)          // the keyframe we really start on
             val tailUs = endUs + 200_000                           // keep references for B-frames near the end
+            val frameUs = 1_000_000L / vFmt.intOr(MediaFormat.KEY_FRAME_RATE, 25).coerceAtLeast(1)
+            var outA = -1; var refused: String? = null
+            val isPcm = PcmToAac.probe(ctx, src) != null
+            if (isPcm) {
+                // Sound that can't be converted leaves a silent copy and a note, not a failed trim.
+                val p = try { PcmToAac.open(ctx, src, base, tailUs + frameUs) } catch (e: Exception) { Diag.step("PCM to AAC failed: $e"); refused = "PCM"; null }
+                if (p != null) { pcm = p; outA = muxer.addTrack(p.format) }
+            } else if (aTrack >= 0) {
+                audio.selectTrack(aTrack)
+                outA = try { muxer.addTrack(audio.getTrackFormat(aTrack)) } catch (_: Exception) { -1 } // e.g. AC-3 in MP4
+                if (outA < 0) refused = audioName(audio.getTrackFormat(aTrack))
+            }
+            muxer.start()
+            val notes = droppedNotes(ctx, src, videos, audios, others, refused, isPcm) +
+                listOfNotNull(pcm?.let { it.note + " An untrimmed Lossless copy keeps the original sound." })
             val size = maxOf(vFmt.intOr(MediaFormat.KEY_MAX_INPUT_SIZE, 0), 8 shl 20)
             val buf = ByteBuffer.allocateDirect(size)
             val info = MediaCodec.BufferInfo()
@@ -72,10 +79,13 @@ object LosslessTrim {
                 info.flags = if (video.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
                 if (info.presentationTimeUs >= 0) muxer.writeSampleData(outV, buf, info)
                 lastV = maxOf(lastV, t)
+                pcm?.writeTo(muxer, outA, lastV - base)
                 onProgress(((t - base) * 90 / span).toInt().coerceIn(0, 90))
                 if (!video.advance()) break
             }
-            if (outA >= 0) {
+            // Sound to the end of the last frame, not just to its start.
+            pcm?.writeTo(muxer, outA, lastV - base + frameUs)
+            if (outA >= 0 && pcm == null) {
                 audio.seekTo(base, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
                 val aBuf = ByteBuffer.allocateDirect(maxOf(audio.getTrackFormat(aTrack).intOr(MediaFormat.KEY_MAX_INPUT_SIZE, 0), 1 shl 20))
                 while (true) {
@@ -95,7 +105,7 @@ object LosslessTrim {
             out.delete(); throw e
         } finally {
             try { muxer?.release() } catch (_: Throwable) {}
-            video.release(); audio.release()
+            video.release(); audio.release(); pcm?.close()
         }
     }
 
@@ -103,7 +113,7 @@ object LosslessTrim {
      * What the trimmed copy leaves out. Track handlers come from the file's header, since Android's extractor hides
      * timecode and some metadata tracks; the extractor's counts are the fallback.
      */
-    private fun droppedNotes(ctx: Context, src: Uri, videos: Int, audios: Int, others: Int, refusedAudio: String?): List<String> {
+    private fun droppedNotes(ctx: Context, src: Uri, videos: Int, audios: Int, others: Int, refusedAudio: String?, isPcm: Boolean): List<String> {
         val notes = mutableListOf<String>()
         if (refusedAudio != null)
             notes += "The audio ($refusedAudio) couldn't be kept: an MP4 can't carry it on this phone. An untrimmed Lossless copy keeps it, and Re-encode converts it to AAC."
@@ -113,6 +123,9 @@ object LosslessTrim {
             }
         }.getOrNull().orEmpty()
         val vids = maxOf(videos, handlers.count { it == "vide" }); val auds = maxOf(audios, handlers.count { it == "soun" })
+        // Sound that neither Android nor the app's PCM reader recognises: say so, or the copy would just turn out silent.
+        if (audios == 0 && !isPcm && auds > 0)
+            notes += "This clip's sound is in a format this phone doesn't recognise, so the trimmed copy has none. An untrimmed Lossless copy keeps it."
         val dropped = mutableListOf<String>()
         fun n(count: Int, one: String, many: String) { if (count > 0) dropped += if (count == 1) "1 $one" else "$count $many" }
         n(auds - 1, "more audio track", "more audio tracks")
