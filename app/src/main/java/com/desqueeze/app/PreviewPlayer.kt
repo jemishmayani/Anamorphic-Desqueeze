@@ -322,8 +322,8 @@ fun PreviewPlayer(
     val gapPx = with(density) { 10.dp.roundToPx() }
     Layout(modifier = modifier.fillMaxWidth(), content = {
         Box(
-            Modifier.clip(RoundedCornerShape(28.dp)).background(Color.Black)
-                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(28.dp))
+            Modifier.clip(RoundedCornerShape(16.dp)).background(Color.Black)
+                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
                 .pointerInput(player) {
                     detectTapGestures(
                         onPress = {

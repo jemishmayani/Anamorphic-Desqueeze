@@ -211,7 +211,7 @@ fun BrandMark(modifier: Modifier = Modifier) {
 
 @Composable
 fun ExportingPlaceholder(ratio: Float, modifier: Modifier = Modifier) {
-    Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { Box(Modifier.fillMaxWidth().aspectRatio(maxOf(ratio, 16f / 9f)).clip(RoundedCornerShape(26.dp))
+    Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { Box(Modifier.fillMaxWidth().aspectRatio(maxOf(ratio, 16f / 9f)).clip(RoundedCornerShape(16.dp))
         .background(MaterialTheme.colorScheme.surfaceContainer), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             FlareLine(Modifier.width(160.dp))
@@ -226,8 +226,8 @@ fun ExportingPlaceholder(ratio: Float, modifier: Modifier = Modifier) {
 fun EmptyPreview(onPick: () -> Unit) {
     val c = MaterialTheme.colorScheme
     Box(
-        Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(26.dp)).background(c.surfaceContainer)
-            .border(1.dp, c.outlineVariant, RoundedCornerShape(26.dp)).clickable(onClick = onPick),
+        Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(16.dp)).background(c.surfaceContainer)
+            .border(1.dp, c.outlineVariant, RoundedCornerShape(16.dp)).clickable(onClick = onPick),
         contentAlignment = Alignment.Center,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -450,10 +450,11 @@ fun displayName(ctx: android.content.Context, u: Uri): String =
 
 @Composable
 fun TopBar(title: String, onBack: () -> Unit) =
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.statusBarsPadding().padding(start = 16.dp, top = 8.dp, end = 20.dp, bottom = 8.dp)) {
+    // Material top app bar: back arrow, then the title.
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.statusBarsPadding().fillMaxWidth().height(64.dp).padding(start = 4.dp, end = 16.dp)) {
         RoundIconButton(Icons.Default.ArrowBack, "Back", onBack)
-        Spacer(Modifier.width(14.dp))
-        Text(title, style = MaterialTheme.typography.headlineSmall)
+        Spacer(Modifier.width(4.dp))
+        Text(title, style = MaterialTheme.typography.titleLarge, maxLines = 1)
     }
 
 @Composable

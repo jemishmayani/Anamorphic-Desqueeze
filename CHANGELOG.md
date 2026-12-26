@@ -2,6 +2,19 @@
 
 All notable changes to Anamorphic De-Squeeze. Newest first.
 
+## v1.47 — 2026-12-27
+
+### Changed
+- **A more native Android look.** The app now follows Material 3 the way built-in Android apps do, instead of looking like a web page:
+  - **Your phone's own font** (Roboto, or your phone maker's) and Material's text sizes, instead of the bundled Space Grotesk / Space Mono. Numbers keep equal-width digits so values don't jump around.
+  - **Solid tonal colours** instead of see-through glass, the blurred clip behind everything, and the coloured glows. Ice blue stays the accent; the other accents and Wallpaper colours are still in Settings → Appearance.
+  - **A standard top bar:** the title on the left and a plain Settings icon on the right. The round outlined buttons and the app-mark disc are gone from the header.
+  - **The steps are Material tabs** with an underline (Clips · Frame · Look · Export, and Photos · Edit · Save), instead of a sliding pill.
+  - **Tools are Material filter chips** with an icon and a name.
+  - **The tool panel spans the full width** like an Android bottom sheet, with no outline.
+  - **Material's standard corner sizes** on cards and the preview, and standard-height buttons.
+- The app is smaller, as it no longer bundles its own fonts.
+
 ## v1.46 — 2026-12-24
 
 ### Fixed

@@ -82,8 +82,8 @@ fun SettingsGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
     val c = MaterialTheme.colorScheme
     Column {
         Text(title, style = MaterialTheme.typography.labelLarge, color = c.primary, modifier = Modifier.padding(start = 6.dp, bottom = 8.dp))
-        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(c.surfaceContainer)
-            .border(1.dp, c.outlineVariant, RoundedCornerShape(26.dp)), content = content)
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.surfaceContainer)
+            .border(1.dp, c.outlineVariant, RoundedCornerShape(16.dp)), content = content)
     }
 }
 
@@ -161,8 +161,8 @@ fun SettingsScreen(st: AppState, s: Settings, luts: LutManager) {
             verticalArrangement = Arrangement.spacedBy(22.dp)) {
 
             // App header
-            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(c.surfaceContainer)
-                .border(1.dp, c.outlineVariant, RoundedCornerShape(28.dp)).padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.surfaceContainer)
+                .border(1.dp, c.outlineVariant, RoundedCornerShape(16.dp)).padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
                 BrandMark(Modifier.size(56.dp))
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
@@ -357,7 +357,6 @@ This app is built with open-source software:
 • AndroidX Media3 (ExoPlayer, Transformer, Effect): Apache License 2.0
 • Jetpack Compose and AndroidX libraries: Apache License 2.0
 • Kotlin and kotlinx.coroutines: Apache License 2.0
-• Space Grotesk and Space Mono fonts: SIL Open Font License 1.1 (https://openfontlicense.org)
 
 Apache License 2.0: https://www.apache.org/licenses/LICENSE-2.0
 """.trimIndent()

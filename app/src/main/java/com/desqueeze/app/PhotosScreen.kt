@@ -134,7 +134,7 @@ fun PhotosScreen(st: AppState, settings: Settings, luts: LutManager, onBack: () 
 
     Column(Modifier.fillMaxSize()) {
         TopBar("Anamorphic photos", onBack)
-        PhotoStepHeader(st, Modifier.padding(horizontal = 20.dp))
+        PhotoStepHeader(st, Modifier)
         Spacer(Modifier.height(4.dp))
         Box(Modifier.weight(1f)) {
             AnimatedContent(st.photoStep, label = "photoStep", transitionSpec = {
@@ -453,7 +453,7 @@ private fun PhotoPreviewBox(st: AppState, luts: LutManager, item: PhotoItem, loo
     val canCompare = look.lutId != null || !look.color.isNeutral
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         StretchFrame(origRatio, outRatio, ratio, look.vertical, (if (bounded) Modifier.weight(1f, fill = false) else Modifier).fillMaxWidth()) {
-            Box(Modifier.fillMaxSize().clip(RoundedCornerShape(26.dp)).background(Color.Black)
+            Box(Modifier.fillMaxSize().clip(RoundedCornerShape(16.dp)).background(Color.Black)
                 .pointerInput(Unit) {
                     detectTapGestures(onPress = {
                         // Not while Before / After is open: dragging its divider used to count as press-and-hold,

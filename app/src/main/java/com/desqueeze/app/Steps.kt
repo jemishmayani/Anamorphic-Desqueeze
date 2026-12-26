@@ -35,6 +35,7 @@ import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -90,18 +91,14 @@ fun MainScreen(st: AppState, settings: Settings, luts: LutManager) {
             val wide = maxWidth >= 700.dp || (maxWidth > maxHeight && maxWidth >= 560.dp)
             val previewMax = if (wide) (maxHeight - 150.dp).coerceAtLeast(160.dp) else (maxHeight * 0.34f).coerceAtLeast(150.dp)
             Column(Modifier.fillMaxSize()) {
-                Column(Modifier.padding(horizontal = 20.dp).padding(top = 8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        BrandMark(Modifier.size(36.dp))
-                        Spacer(Modifier.width(12.dp))
-                        Text("Anamorphic De-Squeeze", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-                        if (wide) Box(Modifier.widthIn(max = 520.dp).weight(1.4f)) { StepHeader(st) }
-                        Spacer(Modifier.width(8.dp))
-                        RoundIconButton(Icons.Default.Settings, "Settings") { st.screen = Screen.Settings }
-                    }
-                    if (!wide) { Spacer(Modifier.height(10.dp)); StepHeader(st) }
-                    Spacer(Modifier.height(4.dp))
+                // A Material top app bar: title on the left, Settings as an action, the steps as tabs underneath.
+                Row(Modifier.fillMaxWidth().height(64.dp).padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Anamorphic De-Squeeze", style = MaterialTheme.typography.titleLarge, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    if (wide) Box(Modifier.widthIn(max = 520.dp).weight(1.4f)) { StepHeader(st) }
+                    RoundIconButton(Icons.Default.Settings, "Settings") { st.screen = Screen.Settings }
                 }
+                if (!wide) StepHeader(st)
                 AnimatedContent(st.step, label = "step", transitionSpec = {
                     val fwd = targetState.ordinal > initialState.ordinal
                     smoothSlide(fwd, 12)
@@ -119,14 +116,10 @@ fun MainScreen(st: AppState, settings: Settings, luts: LutManager) {
     }
 }
 
-/** Darkroom-style round, outlined icon button. */
+/** A standard Material icon button. */
 @Composable
 fun RoundIconButton(icon: ImageVector, label: String, onClick: () -> Unit) {
-    val c = MaterialTheme.colorScheme
-    Box(Modifier.size(44.dp).clip(CircleShape).background(c.surfaceContainer).border(1.dp, c.outlineVariant, CircleShape)
-        .clickable(onClickLabel = label, onClick = onClick).semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
-        Icon(icon, null, Modifier.size(20.dp), tint = c.onSurfaceVariant)
-    }
+    IconButton(onClick = onClick) { Icon(icon, label) }
 }
 
 /** Lays a step out as one scrolling column (phones) or two independently scrolling panes (tablets, landscape). */
@@ -179,11 +172,10 @@ fun PreviewWithTools(st: AppState, panes: Panes, tools: List<Tool>, selected: In
                 onStop = { st.saveEditorSplit() },
                 onReset = { st.editorSplit = EDITOR_SPLIT_DEFAULT; st.saveEditorSplit() },
             )
-            Column(Modifier.weight(1f - split).fillMaxWidth().padding(horizontal = 10.dp)
+            Column(Modifier.weight(1f - split).fillMaxWidth()
                 .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)).background(MaterialTheme.colorScheme.surfaceContainerLow)
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f), RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .padding(top = 12.dp)) {
-                Box(Modifier.padding(horizontal = 12.dp)) { ToolTabs(tools, sel, onSelect) }
+                Box(Modifier.padding(horizontal = 16.dp)) { ToolTabs(tools, sel, onSelect) }
                 ToolPanel(sel, Modifier.weight(1f).fillMaxWidth()) { i ->
                     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(20.dp), content = tools[i].content)
@@ -222,45 +214,25 @@ private fun SplitHandle(onDrag: (Float) -> Unit, onStop: () -> Unit, onReset: ()
 }
 
 /**
- * Tool bar of pills: the selected tool is a filled pill with its name; the others are round icon buttons.
- * A dot marks a tool that's changed from its default; long-press shows the name and value.
+ * Tool bar: Material filter chips with an icon and the tool's name. A dot marks a tool that's changed from its default.
  */
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ToolTabs(tools: List<Tool>, selected: Int, onSelect: (Int) -> Unit) {
     val c = MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically) {
         tools.forEachIndexed { i, t ->
             val on = i == selected
-            val bg by androidx.compose.animation.animateColorAsState(if (on) c.primary else c.surfaceContainer, tween(240), label = "tabBg")
-            val bd by androidx.compose.animation.animateColorAsState(if (on) c.primary else c.outlineVariant, tween(240), label = "tabBd")
-            val fg by androidx.compose.animation.animateColorAsState(if (on) c.onPrimary else c.onSurfaceVariant, tween(240), label = "tabFg")
-            TooltipBox(
-                positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
-                tooltip = { PlainTooltip { Text(t.label + (t.value?.let { ": $it" } ?: "")) } },
-                state = rememberTooltipState(),
-            ) {
-                Row(
-                    Modifier.height(46.dp).widthIn(min = 46.dp).clip(CircleShape).background(bg).border(1.dp, bd, CircleShape)
-                        .clickable(onClickLabel = t.label) { onSelect(i) }
-                        .semantics { contentDescription = t.label + (t.value?.let { ", $it" } ?: ""); this.selected = on }
-                        .animateContentSize(androidx.compose.animation.core.spring(dampingRatio = 0.8f, stiffness = 500f))
-                        .padding(horizontal = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center,
-                ) {
-                    Box {
-                        Icon(t.icon, null, Modifier.size(22.dp), tint = fg)
-                        if (t.active && !on) Box(Modifier.align(Alignment.TopEnd).offset(x = 4.dp, y = (-3).dp).size(7.dp).clip(CircleShape).background(c.primary))
-                    }
-                    if (on) {
-                        Spacer(Modifier.width(8.dp))
-                        Text(t.label, style = MaterialTheme.typography.labelLarge, color = fg, maxLines = 1)
-                        if (t.active) { Spacer(Modifier.width(6.dp)); Box(Modifier.size(6.dp).clip(CircleShape).background(fg)) }
-                        Spacer(Modifier.width(4.dp))
-                    }
-                }
-            }
+            FilterChip(
+                selected = on, onClick = { onSelect(i) },
+                label = {
+                    Text(t.label, maxLines = 1)
+                    if (t.active) { Spacer(Modifier.width(6.dp)); Box(Modifier.size(6.dp).clip(CircleShape).background(if (on) c.onSecondaryContainer else c.primary)) }
+                },
+                leadingIcon = { Icon(t.icon, null, Modifier.size(FilterChipDefaults.IconSize)) },
+                modifier = Modifier.semantics { contentDescription = t.label + (t.value?.let { ", $it" } ?: "") },
+            )
         }
     }
 }
@@ -271,31 +243,23 @@ private fun ToolTabs(tools: List<Tool>, selected: Int, onSelect: (Int) -> Unit) 
 fun StepHeader(st: AppState) = PillSteps(Step.entries.map { it.label }, st.step.ordinal,
     enabled = { i -> !st.busy && (i == 0 || st.videos.isNotEmpty()) }, onSelect = { st.step = Step.entries[it] })
 
-/** Segmented pill of steps: the current one is a filled pill that glides between steps; done steps get a tick. */
+/** The steps as Material tabs; finished steps get a tick. */
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PillSteps(labels: List<String>, current: Int, enabled: (Int) -> Boolean, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
     val c = MaterialTheme.colorScheme
-    val n = labels.size
-    BoxWithConstraints(modifier.fillMaxWidth().clip(CircleShape).background(c.surfaceContainer)
-        .border(1.dp, c.outlineVariant, CircleShape).padding(4.dp)) {
-        val seg = maxWidth / n
-        val x by androidx.compose.animation.core.animateDpAsState(seg * current,
-            androidx.compose.animation.core.spring(dampingRatio = 0.82f, stiffness = 420f), label = "stepPill")
-        Box(Modifier.offset(x = x).width(seg).height(36.dp).clip(CircleShape).background(c.primary))
-        Row(Modifier.fillMaxWidth()) {
-            labels.forEachIndexed { i, label ->
-                val on = i == current; val done = i < current; val en = enabled(i)
-                val fg by androidx.compose.animation.animateColorAsState(when {
-                    on -> c.onPrimary; done || en -> c.onSurfaceVariant; else -> c.onSurfaceVariant.copy(alpha = 0.5f)
-                }, tween(260), label = "stepFg")
-                Row(Modifier.weight(1f).height(36.dp).clip(CircleShape).clickable(enabled = en && !on) { onSelect(i) }
-                    .semantics { this.selected = on },
-                    horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                    if (done) { Icon(AppIcons.Check, null, Modifier.size(13.dp), tint = fg); Spacer(Modifier.width(4.dp)) }
-                    Text(label, style = MaterialTheme.typography.labelLarge, color = fg, maxLines = 1,
-                        fontWeight = if (on) androidx.compose.ui.text.font.FontWeight.Bold else androidx.compose.ui.text.font.FontWeight.Medium)
-                }
-            }
+    PrimaryTabRow(selectedTabIndex = current, modifier = modifier.fillMaxWidth(), containerColor = Color.Transparent,
+        divider = { HorizontalDivider(color = c.outlineVariant) }) {
+        labels.forEachIndexed { i, label ->
+            val on = i == current; val done = i < current; val en = enabled(i)
+            Tab(selected = on, onClick = { if (!on) onSelect(i) }, enabled = en,
+                selectedContentColor = c.primary, unselectedContentColor = c.onSurfaceVariant,
+                text = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (done) { Icon(AppIcons.Check, null, Modifier.size(14.dp)); Spacer(Modifier.width(4.dp)) }
+                        Text(label, maxLines = 1)
+                    }
+                })
         }
     }
 }
@@ -303,8 +267,8 @@ fun PillSteps(labels: List<String>, current: Int, enabled: (Int) -> Boolean, onS
 @Composable
 fun StepBar(st: AppState, requestExport: (Set<android.net.Uri>?) -> Unit) {
     val hasClips = st.videos.isNotEmpty()
-    Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
-        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 14.dp)) {
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 12.dp)) {
             if (st.status.isNotEmpty() && !st.busy) {
                 Text(st.status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, maxLines = 3)
                 Spacer(Modifier.height(8.dp))
@@ -315,14 +279,14 @@ fun StepBar(st: AppState, requestExport: (Set<android.net.Uri>?) -> Unit) {
             else if (done != null) ExportDonePanel(st, done) { requestExport(it) }
             else Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (st.step != Step.Clips) OutlinedButton(onClick = { st.step = Step.entries[st.step.ordinal - 1] },
-                    Modifier.height(56.dp), shape = androidx.compose.foundation.shape.CircleShape) { Text("Back") }
+                    Modifier.height(48.dp)) { Text("Back") }
                 val last = st.step == Step.Export
                 Button(
                     onClick = {
                         if (!last) st.step = Step.entries[st.step.ordinal + 1]
                         else requestExport(null)
                     },
-                    enabled = hasClips, modifier = Modifier.weight(1f).height(56.dp), shape = androidx.compose.foundation.shape.CircleShape,
+                    enabled = hasClips, modifier = Modifier.weight(1f).height(48.dp),
                 ) {
                     Text(when {
                         !last -> "Next: ${Step.entries[st.step.ordinal + 1].label}"
