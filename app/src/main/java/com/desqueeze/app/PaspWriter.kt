@@ -50,11 +50,12 @@ object PaspWriter {
     /**
      * @param storedHorizontal stretch along the stored pixel width (normal) or height (vertical anamorphic).
      * @param rotation new clockwise display rotation for the video track, or null to keep the file's own.
+     * @param evenTimes for files Android's own muxer just wrote, see [evenTimes].
      * @return false when the source ends before it should (a partly copied file), so the copy does too.
      * @param cancelled checked between 4 MB chunks; true throws [CancellationException] (the caller deletes the output).
      */
     fun write(ctx: Context, src: Uri, out: OutputStream, squeeze: Float?, storedHorizontal: Boolean = true,
-              rotation: Int? = null, meta: Meta? = null, cancelled: () -> Boolean = { false }, onProgress: (Int) -> Unit): Boolean {
+              rotation: Int? = null, meta: Meta? = null, evenTimes: Boolean = false, cancelled: () -> Boolean = { false }, onProgress: (Int) -> Unit): Boolean {
         var whole = true
         val pfd = ctx.contentResolver.openFileDescriptor(src, "r") ?: throw IllegalArgumentException("Can't open the source file.")
         // AutoCloseInputStream owns the descriptor, so it is closed exactly once (Android aborts on double close).
@@ -68,7 +69,7 @@ object PaspWriter {
                 whole = boxes.none { b -> b.cut }
                 require(moov.size < 256L * 1024 * 1024) { "File header is unusually large." }
                 val moovBytes = readFully(ch, moov.offset, moov.size.toInt())
-                val patched = patchMoov(moovBytes, squeeze, storedHorizontal, rotation, meta, moovBeforeMdat = boxes.any { b -> (b.type == "mdat" || b.cut) && b.offset > moov.offset }, moovOffset = moov.offset)
+                val patched = patchMoov(moovBytes, squeeze, storedHorizontal, rotation, meta, moovBeforeMdat = boxes.any { b -> (b.type == "mdat" || b.cut) && b.offset > moov.offset }, moovOffset = moov.offset, evenTimes = evenTimes)
                 val grow = patched.size - moovBytes.size
 
                 Diag.step("Header patched: ${moovBytes.size} -> ${patched.size} bytes; copying")
@@ -122,8 +123,9 @@ object PaspWriter {
     /* ---------------- moov patching ---------------- */
 
     internal fun patchMoov(moov: ByteArray, squeeze: Float?, storedHorizontal: Boolean, rotation: Int?, meta: Meta?, moovBeforeMdat: Boolean,
-                            moovOffset: Long = 0): ByteArray {
+                            moovOffset: Long = 0, evenTimes: Boolean = false): ByteArray {
         val root = parse(moov, 0, moov.size, "").single()
+        if (evenTimes) root.children!!.filter { it.type == "trak" }.forEach { t -> runCatching { evenTimes(t) }.onFailure { Diag.step("Frame times left as they are: $it") } }
         if (meta != null) patchMeta(root, meta)
         if (squeeze == null) return finish(root, moov.size, moovBeforeMdat, moovOffset)
         val (a, b) = ratio(squeeze)
@@ -243,6 +245,40 @@ object PaspWriter {
         }
     }
     private data class M6(val a: Int, val b: Int, val c: Int, val d: Int, val tx: Int, val ty: Int)
+
+    private fun Node.child(type: String) = children?.firstOrNull { it.type == type }
+
+    /**
+     * Android's muxer isn't told in which order frames are decoded, and guesses: a copied clip with B-frames came out with
+     * frames 0.2 s apart and then four at once. Every frame still showed at its right time, but editors read the frame rate
+     * from that list and took the clip for one with a changing rate. This writes the list a camera would have written, and
+     * keeps the time each frame is shown.
+     */
+    private fun evenTimes(trak: Node) {
+        val mdia = trak.child("mdia") ?: return; val stbl = mdia.child("minf")?.child("stbl") ?: return
+        val stts = stbl.child("stts") ?: return; val ctts = stbl.child("ctts") ?: return; val mdhd = mdia.child("mdhd")?.raw ?: return
+        fun runs(n: Node): LongArray { val b = ByteBuffer.wrap(n.raw!!); val out = ArrayList<Long>()
+            for (i in 0 until b.getInt(4)) { val v = b.getInt(12 + i * 8).toLong(); repeat(b.getInt(8 + i * 8)) { out += v } }; return out.toLongArray() }
+        val step = runs(stts); val late = runs(ctts); val n = step.size
+        if (n < 2 || late.size != n) return
+        var t = 0L; val shown = LongArray(n) { i -> (t + late[i]).also { t += step[i] } }
+        val order = shown.sortedArray(); val first = order[0]
+        val delay = (0 until n).maxOf { order[it] - shown[it] }
+        val shift = delay - first   // how much later every frame now sits in the track, taken back by the edit list
+        if (shift != 0L) {
+            val edts = trak.child("edts")?.raw ?: return; val e = ByteBuffer.wrap(edts)   // size, 'elst', version, count, length, start, speed
+            if (edts.size < 28 || e.getInt(4) != 0x656C7374 || e.getInt(8) != 0 || e.getInt(12) != 1 || e.getInt(20) < 0 || e.getInt(20) + shift !in 0..Int.MAX_VALUE) return
+            e.putInt(20, (e.getInt(20) + shift).toInt())
+        }
+        val steps = LongArray(n) { i -> if (i < n - 1) order[i + 1] - order[i] else order[n - 1] - order[n - 2] }
+        fun table(v: LongArray): ByteArray {
+            val r = ArrayList<LongArray>()
+            for (x in v) if (r.isNotEmpty() && r.last()[1] == x) r.last()[0]++ else r += longArrayOf(1, x)
+            return ByteBuffer.allocate(8 + r.size * 8).putInt(0).putInt(r.size).also { b -> r.forEach { b.putInt(it[0].toInt()).putInt(it[1].toInt()) } }.array()
+        }
+        stts.raw = table(steps); ctts.raw = table(LongArray(n) { shown[it] - order[it] + delay })
+        val b = ByteBuffer.wrap(mdhd); if (mdhd[0].toInt() == 1) b.putLong(24, steps.sum()) else b.putInt(16, steps.sum().toInt())
+    }
 
     private fun walk(n: Node, parent: Node? = null, f: (Node, Node?) -> Unit) {
         f(n, parent); n.children?.toList()?.forEach { walk(it, n, f) }

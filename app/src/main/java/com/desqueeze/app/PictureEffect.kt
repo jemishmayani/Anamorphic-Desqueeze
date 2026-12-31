@@ -71,15 +71,18 @@ object PictureGl {
         }
     """
 
-    /** Uploads [l] into 3D texture [tex] (16-bit float, linear in all three directions). */
+    /**
+     * Uploads [l] into 3D texture [tex] (16-bit float, linear in all three directions). The numbers are handed over as half
+     * floats, like the texture stores them: some graphics drivers turn full floats into an all-black LUT without an error.
+     */
     fun upload(tex: Int, l: LutManager.CubeLut) {
         val n = l.size
-        val data = ByteBuffer.allocateDirect(l.data.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
-        for (v in l.data) data.put(v.coerceIn(0f, 1f))
+        val data = ByteBuffer.allocateDirect(l.data.size * 2).order(ByteOrder.nativeOrder()).asShortBuffer()
+        for (v in l.data) data.put(android.util.Half.toHalf(v.coerceIn(0f, 1f)))
         data.position(0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, tex)
         GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 1)
-        GLES30.glTexImage3D(GLES30.GL_TEXTURE_3D, 0, GLES30.GL_RGB16F, n, n, n, 0, GLES30.GL_RGB, GLES30.GL_FLOAT, data)
+        GLES30.glTexImage3D(GLES30.GL_TEXTURE_3D, 0, GLES30.GL_RGB16F, n, n, n, 0, GLES30.GL_RGB, GLES30.GL_HALF_FLOAT, data)
         for ((k, p) in listOf(GLES30.GL_TEXTURE_MIN_FILTER to GLES30.GL_LINEAR, GLES30.GL_TEXTURE_MAG_FILTER to GLES30.GL_LINEAR,
                 GLES30.GL_TEXTURE_WRAP_S to GLES30.GL_CLAMP_TO_EDGE, GLES30.GL_TEXTURE_WRAP_T to GLES30.GL_CLAMP_TO_EDGE,
                 GLES30.GL_TEXTURE_WRAP_R to GLES30.GL_CLAMP_TO_EDGE))

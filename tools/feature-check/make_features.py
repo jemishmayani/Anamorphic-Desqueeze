@@ -238,13 +238,14 @@ def dng(path, w=1600, h=1200, orientation=1, active=0):
 
 def photos(out):
     from PIL import Image
+    from PIL.TiffImagePlugin import IFDRational as R
     out.mkdir(exist_ok=True); cases = []
     im = Image.fromarray((chart(1200, 900, 5) * 255 + .5).astype(np.uint8))
     turn = {1: None, 2: Image.FLIP_LEFT_RIGHT, 3: Image.ROTATE_180, 4: Image.FLIP_TOP_BOTTOM, 5: Image.TRANSPOSE, 6: Image.ROTATE_90, 7: Image.TRANSVERSE, 8: Image.ROTATE_270}
     for o, t in turn.items():       # stored so that a viewer which follows the tag shows the chart upright
         ex = Image.Exif(); ex[0x0112] = o; ex[0x010F] = "Test"; ex[0x0110] = "Cam"; ex[0x0132] = "2024:05:06 07:08:09"
-        i = ex.get_ifd(0x8769); i[0x9003] = "2024:05:06 07:08:09"; i[0x829D] = 2.8; i[0x8827] = 200; i[0x920A] = 50.0
-        g = ex.get_ifd(0x8825); g[1] = "N"; g[2] = (12.0, 58.0, 17.0); g[3] = "E"; g[4] = (77.0, 35.0, 40.0)
+        i = ex.get_ifd(0x8769); i[0x9003] = "2024:05:06 07:08:09"; i[0x829D] = R(28, 10); i[0x8827] = 200; i[0x920A] = R(50, 1)
+        g = ex.get_ifd(0x8825); g[1] = "N"; g[2] = (R(12), R(58), R(17)); g[3] = "E"; g[4] = (R(77), R(35), R(40))
         (im if t is None else im.transpose(t)).save(out / f"exif{o}.jpg", quality=97, exif=ex); cases.append(dict(name=f"exif{o}", file=f"exif{o}.jpg", squeeze=1.33))
     im.save(out / "plain.png"); im.save(out / "plain.webp", quality=97); im.convert("L").save(out / "grey.jpg", quality=97); im.convert("CMYK").save(out / "cmyk.jpg", quality=97)
     a = im.convert("RGBA"); a.putalpha(255); a.save(out / "alpha.png"); im.save(out / "p3.jpg", quality=97, icc_profile=p3_profile())

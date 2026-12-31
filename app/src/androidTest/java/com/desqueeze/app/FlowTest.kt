@@ -65,7 +65,7 @@ class FlowTest {
         coldStart()
         ExportController.exporter = null
         clearGallery()
-        app = ActivityScenario.launch(MainActivity::class.java)
+        app = ActivityScenario.launch(MainActivity::class.java); clearBoxes()
     }
     @After fun tearDown() {
         ins.uiAutomation.setRotation(android.app.UiAutomation.ROTATION_FREEZE_0)
@@ -92,10 +92,20 @@ class FlowTest {
     }
     private fun export() = main { startExport(ctx, st, ExportController.exporter!!) }
     private fun done(ms: Long = 240_000) = until("the export to finish", ms) { !st.busy && st.exportDone != null }
+    /** Closes the emulator's own "Pixel Launcher isn't responding" boxes, which would cover the app and take its taps. */
+    private fun clearBoxes() {
+        repeat(5) {
+            val root = ins.uiAutomation.rootInActiveWindow ?: return
+            if (root.packageName != "android") return
+            val b = listOf("Close app", "Wait", "OK").firstNotNullOfOrNull { t -> root.findAccessibilityNodeInfosByText(t)?.firstOrNull { it.isClickable } } ?: return
+            b.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK); Thread.sleep(700)
+        }
+    }
     /** Presses the button with [text], the way a finger (or TalkBack) would; Compose's own test rule would stop the app's clock. */
     private fun tap(text: String) {
         val end = System.currentTimeMillis() + 15_000
         while (System.currentTimeMillis() < end) {
+            clearBoxes()
             var n = ins.uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText(text)?.firstOrNull()
             while (n != null && !n.isClickable) n = n.parent
             if (n != null && n.isEnabled && n.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)) return
@@ -104,6 +114,7 @@ class FlowTest {
         throw AssertionError("no “$text” button to press")
     }
     private fun shot(name: String, spec: JSONObject? = null) {
+        clearBoxes()
         Thread.sleep(500)
         val b = ins.uiAutomation.takeScreenshot() ?: return
         File(shots, "$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
@@ -228,7 +239,7 @@ class FlowTest {
 
     // ------------------------------------------------------------ Back, screens and the preview
 
-    private fun back() { ins.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK); Thread.sleep(700) }
+    private fun back() { clearBoxes(); ins.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK); Thread.sleep(700) }
 
     @Test fun backGoesOneStepBack() {
         load("base"); main { st.step = Step.Look }; Thread.sleep(800)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measures the files FeatureTest made against what was asked for. Usage: check_features.py FEATURES_DIR OUT_DIR
 Every expected position and colour is worked out here from the request alone, never from the app's own maths."""
-import json, math, re, struct, subprocess, sys
+import json, math, os, re, struct, subprocess, sys
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 import numpy as np
@@ -158,7 +158,7 @@ def video(args):
     st = req["status"]
     if req.get("left"): why.append(f"{req['left']} temporary files left behind")
     # What each emulator can't show at all, so a real phone has to: HDR through the graphics chip, 10-bit frames on the plain one, 8-bit ones on the other.
-    if st != "ok" and "GL_EXT_YUV_target" in req.get("why", ""): return req, "skip", why, "needs a real phone: this one's graphics can't read HDR frames"
+    if st != "ok" and any(x in req.get("why", "") for x in ("GL_EXT_YUV_target", "can't re-encode HDR video")): return req, "skip", why, "needs a real phone: this one's graphics can't read HDR frames"
     blind = req["mode"] != "lossless" and (CL["bits"] == 8) == bool(angle)
     if st == "skipped": return req, "skip", why, req["why"]
     if req.get("broken") and st == "ok" and req["mode"] == "lossless" and "ends before it should" in req.get("note", ""): return req, "bad" if why else "ok", why, "copied, and says the original ends early"
@@ -189,8 +189,9 @@ def video(args):
     if m in ("unknown", "gbr") and CL["color"]: why.append(f"colour matrix tag '{m}'")
     want = {"bt709": ("bt709", "smpte170m", "bt601"), "bt601": ("smpte170m", "bt709", "bt601"), "sdr2020": ("bt2020-10", "bt709", "bt2020-12", "smpte170m"), "hlg": ("arib-std-b67",), "pq": ("smpte2084",), None: None}[CL["color"]]
     if want and not (angle and mode != "lossless") and not (hdr and mode != "lossless" and not keep) and v.get("color_transfer") not in want: why.append(f"transfer tag {v.get('color_transfer')}, clip is {CL['color']}")
-    if not (angle and mode != "lossless") and CL["color"] in ("hlg", "pq", "sdr2020") and ten and keep and v.get("color_primaries") != "bt2020": why.append(f"primaries tag {v.get('color_primaries')}, clip is bt2020")
-    if ten and CL["bits"] == 10 and "10" not in v["pix_fmt"]: why.append(f"10-bit clip came out {v['pix_fmt']}")
+    as8 = blind and "saved in 8-bit" in req.get("note", "")      # said so, on a phone with no 10-bit graphics
+    if not (angle and mode != "lossless") and not as8 and CL["color"] in ("hlg", "pq", "sdr2020") and ten and keep and v.get("color_primaries") != "bt2020": why.append(f"primaries tag {v.get('color_primaries')}, clip is bt2020")
+    if ten and CL["bits"] == 10 and "10" not in v["pix_fmt"] and not as8: why.append(f"10-bit clip came out {v['pix_fmt']}")
     # ---- which frame is which, and when
     dark, lite = (np.array(col((x,) * 3)) @ np.array([.2126, .7152, .0722]) for x in (.12, .85)); cut = (dark + lite) / 2
     if tonemapped: cut = None
@@ -244,6 +245,7 @@ def video(args):
                 if i < len(p["streams"]) and x["codec_type"] == "audio" and packets(src, str(i)) != packets(f, str(i)): why.append("sound data changed")
             if len(p["streams"]) != len(sp["streams"]): why.append(f"{len(p['streams'])} tracks, clip has {len(sp['streams'])}")
         elif not any(s[i:i + len(o)] == o for i in range(len(s))) and Path(src).suffix == Path(f).suffix: why.append("picture data changed by the trim")
+        if n <= 256 and "trim" in req and abs(eval(v["r_frame_rate"]) / CL["fps"] - 1) > .02: why.append(f"editors would read {eval(v['r_frame_rate']):.2f} frames a second")
     h = header(f)
     if h.get("tkhd") and tagged:
         tw, th = h["tkhd"]
@@ -342,7 +344,7 @@ def main(F, O):
     F, O = Path(F), Path(O); bad = 0
     L = json.loads((O / "luts.json").read_text()) if (O / "luts.json").exists() else {}
     print("LUTs:", L.get("summary"), "| again:", L.get("again"))
-    dev = O.parent / "exports/device.txt"; angle = dev.exists() and "GL: ANGLE" in dev.read_text()
+    dev = O.parent / "exports/device.txt"; angle = os.environ.get("ANGLE") == "1" or dev.exists() and "GL: ANGLE" in dev.read_text()
     with ProcessPoolExecutor() as ex:
         for title, name, fn in (("Videos", "videos.jsonl", video), ("Photos", "photos.jsonl", photo)):
             if not (O / name).exists(): print(title, ": not run"); bad += 1; continue

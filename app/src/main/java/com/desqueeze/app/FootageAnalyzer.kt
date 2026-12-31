@@ -19,6 +19,8 @@ data class Footage(
     val dolbyVision: Boolean = false,
     val masteringInfo: Boolean = false,
     val pixelAspect: Pair<Int, Int>? = null,
+    /** Average frame rate from the header's own list of frame times; 0 when it has none. */
+    val fps: Float = 0f,
     val make: String? = null,
     val model: String? = null,
     /** Log profile names found in the file, each marked structured (camera field) or free text. */
@@ -202,6 +204,7 @@ object FootageAnalyzer {
             val stsd = child(d, child(d, child(d, mdia, "minf") ?: continue, "stbl") ?: continue, "stsd") ?: continue
             val e = boxes(d, stsd.ps + 8, stsd.pe).firstOrNull() ?: continue
             f = sampleEntry(d, e, f)
+            f = f.copy(fps = runCatching { headerFps(d, mdia) }.getOrDefault(0f))
             break
         }
 
@@ -360,6 +363,15 @@ object FootageAnalyzer {
             out += B(str(d, p + 4, 4), p, p + hdr, (p + size).toInt()); p += size.toInt()
         }
         return out
+    }
+
+    private fun headerFps(d: ByteArray, mdia: B): Float {
+        val head = child(d, mdia, "mdhd") ?: return 0f
+        val stts = child(d, child(d, child(d, mdia, "minf") ?: return 0f, "stbl") ?: return 0f, "stts") ?: return 0f
+        val scale = u32(d, head.ps + if (d[head.ps].toInt() == 1) 20 else 12)
+        var frames = 0L; var time = 0L; var p = stts.ps + 8
+        repeat(u32(d, stts.ps + 4).coerceAtMost(1L shl 20).toInt()) { if (p + 8 > stts.pe) return@repeat; val n = u32(d, p); frames += n; time += n * u32(d, p + 4); p += 8 }
+        return if (time > 0) (frames.toDouble() * scale / time).toFloat() else 0f
     }
 
     private fun child(d: ByteArray, b: B, type: String) = boxes(d, b.ps, b.pe).firstOrNull { it.type == type }

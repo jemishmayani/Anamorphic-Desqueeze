@@ -264,6 +264,7 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
                 if (!silent && !ownSound && e.soundUndecodable) { silent = true; onProgress(0); continue }
                 if (sharp && e.pictureFailed) { sharp = false; onProgress(0); continue }
                 if (!sdrByDecoder && e.pictureFailed && job.video.isHdr && android.os.Build.VERSION.SDK_INT >= 31) { sdrByDecoder = true; onProgress(0); continue }
+                if (sdrByDecoder) throw IllegalStateException("This phone can't re-encode HDR video: neither its graphics nor its decoder can work on it. Lossless works, and keeps the HDR.", e)
                 if (!e.retriable) throw e
                 queue.removeFirst()
                 onProgress(0)
@@ -296,7 +297,7 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
             saveStream(cfg, if (trimmed != null) name.removeSuffix(".$ext") + ".mp4" else name,
                 if (trimmed == null && ext == "mov") "video/quicktime" else "video/mp4", meta?.takenMs) { out ->
                 whole = PaspWriter.write(ctx, src, out, job.squeeze, g.storedHorizontal,
-                    if (g.extraRotation != 0) g.rotation else null, if (trimmed != null) meta?.header else null, cancelled) { p -> onProgress(half + p * (100 - half) / 100) }
+                    if (g.extraRotation != 0) g.rotation else null, if (trimmed != null) meta?.header else null, evenTimes = trimmed != null, cancelled) { p -> onProgress(half + p * (100 - half) / 100) }
             }.also { cutShort = !whole }
         } finally { trimmed?.file?.delete() }
         Speed.recordCopy(ctx, job.video.sizeBytes * job.lengthMs / maxOf(1L, job.video.durationMs), (System.nanoTime() - t0) / 1e9)
@@ -358,7 +359,7 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
                 }.name
                 Diag.step("Writing recording date/location")
                 return saveStream(cfg, outName(job), "video/mp4", meta.takenMs) { out ->
-                    PaspWriter.write(ctx, Uri.fromFile(tmp), out, null, meta = meta.header, cancelled = cancelled) { }
+                    PaspWriter.write(ctx, Uri.fromFile(tmp), out, null, meta = meta.header, evenTimes = true, cancelled = cancelled) { }
                 }.name
             }
             // Our pipelines bake rotation into the pixels; still read it back, so the tag goes on the right stored axis.
@@ -369,7 +370,7 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
             val storedHorizontal = (!job.geo.vertical) != (rot % 180 != 0)
             Diag.step("Tagging: squeeze ${job.squeeze}, stored ${if (storedHorizontal) "horizontal" else "vertical"}, rotation $rot")
             return saveStream(cfg, outName(job, true), "video/mp4", meta?.takenMs) { out ->
-                PaspWriter.write(ctx, Uri.fromFile(tmp), out, job.squeeze, storedHorizontal, null, meta?.header, cancelled) { }
+                PaspWriter.write(ctx, Uri.fromFile(tmp), out, job.squeeze, storedHorizontal, null, meta?.header, evenTimes = true, cancelled = cancelled) { }
             }.name
         } finally { tmp.delete() }
     }

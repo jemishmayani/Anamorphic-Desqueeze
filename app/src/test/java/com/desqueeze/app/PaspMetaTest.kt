@@ -92,6 +92,26 @@ class PaspMetaTest {
         assertEquals(7016, ByteBuffer.wrap(m).getInt(at + 11 + 4))
     }
 
+    @Test fun copiedFramesGetEvenTimes() {
+        // What Android's muxer writes for a copied 25 fps clip with B-frames: bursts, with every frame's own delay on top.
+        val steps = listOf(1 to 18000) + List(3) { listOf(4 to 9, 1 to 17964) }.flatten()
+        val shown = listOf(0, 18000, 10800, 3600, 7200, 14400, 36000, 28800, 21600, 25200, 32400, 54000, 46800, 39600, 43200, 50400)
+        val dts = ArrayList<Int>().apply { var t = 0; for ((n, v) in steps) repeat(n) { add(t); t += v } }
+        val late = shown.indices.map { shown[it] + 14418 - dts[it] }
+        fun table(type: String, r: List<Pair<Int, Int>>) = box(type, ints(0, r.size, *r.flatMap { listOf(it.first, it.second) }.toIntArray()))
+        fun file(edit: Boolean) = box("moov", cat(box("mvhd", ByteArray(100)), box("trak", cat(box("tkhd", ByteArray(84)),
+            if (edit) box("edts", box("elst", ints(0, 1, 16005, 14418, 65536))) else ByteArray(0),
+            box("mdia", cat(box("mdhd", ByteArray(24)), box("minf", box("stbl", cat(table("stts", steps), table("ctts", late.map { 1 to it }))))))))))
+        val out = PaspWriter.patchMoov(file(true), null, true, null, null, moovBeforeMdat = false, evenTimes = true)
+        val b = ByteBuffer.wrap(out); val s = find(out, "stts"); val c = find(out, "ctts"); val media = b.getInt(find(out, "elst") + 20)
+        assertEquals("one steady rate", 1, b.getInt(s + 12)); assertEquals(16, b.getInt(s + 16)); assertEquals(3600, b.getInt(s + 20))
+        val delays = ArrayList<Int>().apply { for (i in 0 until b.getInt(c + 12)) repeat(b.getInt(c + 16 + i * 8)) { add(b.getInt(c + 20 + i * 8)) } }
+        assertEquals("shown when they were", shown, delays.mapIndexed { i, d -> i * 3600 + d - media }); assertTrue(delays.all { it >= 0 })
+        assertEquals(16 * 3600, b.getInt(find(out, "mdhd") + 24))
+        // Without an edit list to take the shift back, nothing is touched.
+        assertTrue(PaspWriter.patchMoov(file(false), null, true, null, null, false, evenTimes = true).contentEquals(file(false)))
+    }
+
     @Test fun aHalfCopiedFileIsNoticed() {
         fun boxesOf(d: ByteArray): List<PaspWriter.TopBox> {
             val f = java.io.File.createTempFile("cut", ".mp4")

@@ -83,6 +83,7 @@ jobs:
           python3 tools/export-check/check_exports.py clips files/exports | tee out/exports.txt; exit ${PIPESTATUS[0]}
       - name: Measure every feature's result
         if: always() && matrix.part.name == 'features'
+        env: { ANGLE: "${{ contains(matrix.device.gpu, 'GuestAngle') && '1' || '0' }}" }
         run: |
           tar xf features-out.tar
           python3 tools/feature-check/check_features.py features files/feature-out | tee out/features.txt; exit ${PIPESTATUS[0]}

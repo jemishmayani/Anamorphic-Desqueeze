@@ -91,7 +91,8 @@ object VideoProbe {
                 val frames = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)?.toLongOrNull()
                 if (frames != null && dur > 0) fps = frames * 1000f / dur
             }
-            // Neither knows it for some files (recorded in fragments, MKV, TS): measured from the frames' own times.
+            // Neither knows it for some files (ProRes, recorded in fragments, MKV, TS): from the header, or measured from the frames' own times.
+            if (fps <= 0f) fps = footage.fps
             if (fps <= 0f) fps = measuredFps(ctx, uri)
             // 3) Thumbnail only. (Never used for gamma: intros, fades and title cards would mislead.)
             val bmp = mmr.getScaledFrameAtTime(minOf(dur * 500L, 1_000_000L), MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 320, 320)

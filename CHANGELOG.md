@@ -21,8 +21,10 @@ All notable changes to Anamorphic De-Squeeze. Newest first.
 - **HDR clips can still be saved as SDR on phones whose graphics can't read HDR frames** (Android 12 and later): the phone's decoder converts them.
 - Lossless copies in a format your gallery doesn't list say where the file is, and can be opened and shared.
 - A Lossless copy of a file that ends before it should says so.
-- MKV, TS and fragmented clips show their real frame rate, and Lossless explains why it can't take an MKV or TS file.
+- ProRes, MKV, TS and fragmented clips show their real frame rate, and Lossless explains why it can't take an MKV or TS file.
 - Progress no longer steps backwards during a Lossless trim.
+- **Trimmed Lossless copies have a steady frame rate again.** Clips with B-frames came out with uneven frame times that editors can read as a changing or wrong frame rate; every frame still showed at the right moment.
+- **The live LUT preview no longer turns black on some phones' graphics.**
 - RAW previews of cameras whose active area starts on an odd row or column had their colours swapped.
 - A trimmed 10-bit export was one frame longer than the same trim in 8-bit.
 - The format preview follows a changed orientation.

@@ -514,17 +514,7 @@ private class GlPrograms(yuvAvailable: Boolean, standard: Int, private val fullR
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
 
         if (lut != null && strength > 0f) {
-            val n = lut.size; lutSize = n
-            val data = ByteBuffer.allocateDirect(n * n * n * 3 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
-            for (v in lut.data) data.put(v.coerceIn(0f, 1f))
-            data.position(0)
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, lutTex)
-            GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 1)
-            GLES30.glTexImage3D(GLES30.GL_TEXTURE_3D, 0, GLES30.GL_RGB16F, n, n, n, 0, GLES30.GL_RGB, GLES30.GL_FLOAT, data)
-            for ((k, v) in listOf(GLES30.GL_TEXTURE_MIN_FILTER to GLES30.GL_LINEAR, GLES30.GL_TEXTURE_MAG_FILTER to GLES30.GL_LINEAR,
-                    GLES30.GL_TEXTURE_WRAP_S to GLES30.GL_CLAMP_TO_EDGE, GLES30.GL_TEXTURE_WRAP_T to GLES30.GL_CLAMP_TO_EDGE,
-                    GLES30.GL_TEXTURE_WRAP_R to GLES30.GL_CLAMP_TO_EDGE))
-                GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, k, v)
+            lutSize = lut.size; PictureGl.upload(lutTex, lut)
         }
         p1 = if (yuvActive) runCatching { program(vs, pass1Fs(true)) }.getOrElse { yuvActive = false; program(vs, pass1Fs(false)) }
              else program(vs, pass1Fs(false))
