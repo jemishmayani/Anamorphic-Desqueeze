@@ -163,12 +163,14 @@ fun PreviewWithTools(st: AppState, panes: Panes, tools: List<Tool>, selected: In
         // Phones: preview on top, tools below, split by a handle you can drag (double-tap resets).
         // The preview scales to whatever height the top part has. Weights, not BoxWithConstraints, size the parts.
         var totalPx by remember { mutableIntStateOf(0) }
-        val split = st.editorSplit
+        // A batch's row of clips takes room from the preview, so it starts out with a bit more; a dragged handle stays put.
+        val split = if (st.editorSplit == EDITOR_SPLIT_DEFAULT && st.videos.size > 1) EDITOR_SPLIT_DEFAULT + 0.1f else st.editorSplit
+        val splitNow by rememberUpdatedState(split)
         Column(Modifier.fillMaxSize().onSizeChanged { totalPx = it.height }) {
             Column(Modifier.weight(split).fillMaxWidth().clipToBounds().padding(horizontal = 20.dp).padding(top = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)) { preview(Modifier.weight(1f)) }
             SplitHandle(
-                onDrag = { dy -> if (totalPx > 0) st.editorSplit = (st.editorSplit + dy / totalPx).coerceIn(EDITOR_SPLIT_MIN, EDITOR_SPLIT_MAX) },
+                onDrag = { dy -> if (totalPx > 0) st.editorSplit = (splitNow + dy / totalPx).coerceIn(EDITOR_SPLIT_MIN, EDITOR_SPLIT_MAX) },
                 onStop = { st.saveEditorSplit() },
                 onReset = { st.editorSplit = EDITOR_SPLIT_DEFAULT; st.saveEditorSplit() },
             )

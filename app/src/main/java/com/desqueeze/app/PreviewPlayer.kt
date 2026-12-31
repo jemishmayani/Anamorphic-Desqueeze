@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -323,12 +324,15 @@ fun PreviewPlayer(
     // A plain Layout, not BoxWithConstraints: nested measure-time compositions around the video view were
     // where the "LayoutNode.insertAt" crashes kept happening.
     val density = LocalDensity.current
+    // A small picture has no room for every label: they'd lie on top of each other.
+    var roomy by remember { mutableStateOf(true) }
     val capPx = maxHeight?.let { with(density) { (if (frame < 1f) it * 1.3f else it).roundToPx() } }
     val gapPx = with(density) { 10.dp.roundToPx() }
     Layout(modifier = modifier.fillMaxWidth(), content = {
         Box(
             Modifier.clip(RoundedCornerShape(16.dp)).background(Color.Black)
                 .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+                .onSizeChanged { roomy = it.width >= with(density) { 220.dp.toPx() } && it.height >= with(density) { 96.dp.toPx() } }
                 .pointerInput(player) {
                     detectTapGestures(
                         onPress = {
@@ -406,9 +410,9 @@ fun PreviewPlayer(
                 // The phone couldn't play the look live: say so, and point to the still comparison (which still works).
                 else if (lut != null && lutOn && !glPath && effectsFailed) { Spacer(Modifier.width(6.dp)); Pill("Look: tap Before / After", accent = false, warm = true) }
                 Spacer(Modifier.weight(1f))
-                Pill(g.ratioLabel(target), accent = false)
+                if (roomy) Pill(g.ratioLabel(target), accent = false)
             }
-            Box(Modifier.align(Alignment.Center)) { if (hint && error == null && !comparing) Pill(if (beforeMode) "Hold to see it without the look" else "Hold to see it squeezed", accent = false) }
+            Box(Modifier.align(Alignment.Center)) { if (hint && roomy && error == null && !comparing) Pill(if (beforeMode) "Hold to see it without the look" else "Hold to see it squeezed", accent = false) }
             Box(Modifier.align(Alignment.Center)) {
                 val spinning = comparing || (!ready && error == null && compare == null)
                 if (spinning) CircularProgressIndicator(color = Color.White.copy(alpha = 0.85f), strokeWidth = 2.dp, modifier = Modifier.size(30.dp))

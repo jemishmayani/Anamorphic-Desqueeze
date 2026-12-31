@@ -268,7 +268,9 @@ private fun PhotoThumb(p: PhotoItem, modifier: Modifier) {
     val ctx = LocalContext.current
     val thumb by produceState<ImageBitmap?>(null, p.uri) {
         value = withContext(Dispatchers.IO) {
+            // Not every app that hands over a photo makes thumbnails: then it's a small version of the photo itself.
             runCatching { ctx.contentResolver.loadThumbnail(p.uri, android.util.Size(320, 320), null).asImageBitmap() }.getOrNull()
+                ?: runCatching { PhotoExporter.decode(ctx, p, PREVIEW_DECODE_LOOK, maxSide = 320).asImageBitmap() }.getOrNull()
         }
     }
     Box(modifier.background(Color.Black)) { thumb?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) } }

@@ -30,6 +30,8 @@ All notable changes to Anamorphic De-Squeeze. Newest first.
 - The format preview follows a changed orientation.
 
 ### Improved
+- The preview is larger while you edit several clips, and its labels no longer overlap when it's small.
+- Photos from apps that provide no thumbnail show a small picture instead of a black box.
 - **Sharper de-squeezed pictures.** Re-encode, Tagged with a crop, 10-bit and photos now stretch with a four-pixel (Catmull-Rom) filter instead of blending two pixels, which keeps clearly more fine detail.
 
 ## v1.47 — 2026-12-27
