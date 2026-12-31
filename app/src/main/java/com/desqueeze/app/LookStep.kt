@@ -165,6 +165,10 @@ fun LookStep(st: AppState, luts: LutManager, memory: PlayheadMemory, panes: Pane
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+        // An HDR clip that stays HDR: LUTs work on its HDR signal, and most are made for normal video.
+        if (v.isHdr && st.keepHdrSetting) Text("This clip stays ${v.footage.hdr}, so the LUT works on its HDR picture. LUTs made for normal video " +
+                "can look too strong or flat on it: turn off Keep HDR in Settings to export normal video with them.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
         if (st.lutId == null) Text(when {
                 v.footage.gamma.isConfirmedLog -> "This clip is ${v.footage.gamma.title} (confirmed by camera metadata). For a normal look, import your camera maker's official ${v.footage.gamma.title}-to-Rec.709 LUT."
                 v.footage.gamma.isLog -> "Optional. ${v.footage.gamma.title}: the camera didn't confirm a log profile, so check the footage before using a log LUT. Creative 3D .cube LUTs work on anything."

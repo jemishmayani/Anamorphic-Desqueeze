@@ -56,6 +56,42 @@ class PaspMetaTest {
         assertEquals("offsets untouched when media comes first", 100, ByteBuffer.wrap(out).getInt(find(out, "stco") + 16))
     }
 
+    private fun ints(vararg v: Int) = ByteBuffer.allocate(v.size * 4).also { b -> v.forEach { b.putInt(it) } }.array()
+
+    /** A 1920 x 1080 video track turned 90°, with QuickTime's own display sizes ('tapt'). */
+    private fun quickTime(): ByteArray {
+        val one = 0x10000; val fx = { v: Int -> v shl 16 }
+        val tkhd = box("tkhd", cat(ByteArray(40), ints(0, one, 0, -one, 0, 0, fx(1080), 0, 0x40000000, fx(1920), fx(1080))))
+        val tapt = box("tapt", cat(box("clef", ints(0, fx(1888), fx(1062))), box("prof", ints(0, fx(1920), fx(1080))), box("enof", ints(0, fx(1920), fx(1080)))))
+        val entry = ByteArray(78).also { ByteBuffer.wrap(it).putShort(24, 1920).putShort(26, 1080) }
+        val stsd = box("stsd", cat(ints(0, 1), box("avc1", entry)))
+        return box("moov", box("trak", cat(tkhd, tapt, box("mdia", box("minf", box("stbl", stsd))))))
+    }
+
+    @Test fun quickTimeSizesFollowTheSqueeze() {
+        for (horizontal in listOf(true, false)) {
+            val out = PaspWriter.patchMoov(quickTime(), 1.5f, horizontal, null, null, false); val b = ByteBuffer.wrap(out)
+            fun size(at: Int) = b.getInt(at) shr 16 to (b.getInt(at + 4) shr 16)
+            val whole = if (horizontal) 2880 to 1080 else 1920 to 1620
+            assertEquals(whole, size(find(out, "tkhd") + 8 + 76)); assertEquals(whole, size(find(out, "prof") + 12))
+            assertEquals(if (horizontal) 2832 to 1062 else 1888 to 1593, size(find(out, "clef") + 12))
+            assertEquals("encoded size", 1920 to 1080, size(find(out, "enof") + 12))
+            // Turned 90°: moved back into view by its displayed height.
+            assertEquals(whole.second, b.getInt(find(out, "tkhd") + 8 + 40 + 24) shr 16)
+        }
+    }
+
+    @Test fun offsetsInFragmentsMoveToo() {
+        val tfhd = box("tfhd", ByteBuffer.allocate(16).putInt(1).putInt(1).putLong(9000).array())
+        val plain = box("tfhd", ByteBuffer.allocate(8).putInt(0x020000).putInt(1).array())
+        val d = PaspWriter.shiftFragment(box("moof", cat(box("mfhd", ByteArray(8)), box("traf", tfhd), box("traf", plain))), 16, 500)
+        assertEquals(9016, ByteBuffer.wrap(d).getLong(find(d, "tfhd") + 16))
+        val tfra = box("tfra", cat(ints(0, 1, 0, 2), ints(0, 400), ByteArray(3), ints(100, 7000), ByteArray(3)))
+        val m = PaspWriter.shiftFragment(box("mfra", tfra), 16, 500); val at = find(m, "tfra") + 24
+        assertEquals("before the header: stays", 400, ByteBuffer.wrap(m).getInt(at + 4))
+        assertEquals(7016, ByteBuffer.wrap(m).getInt(at + 11 + 4))
+    }
+
     @Test fun squeezeStillTagsVideoWithMetaOff() {
         // No visual sample entry in this minimal header: tagging must refuse rather than write a broken file.
         var failed = false
