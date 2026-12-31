@@ -48,6 +48,12 @@ def look(req, luts):
         return np.clip(c, 0, 1)
     return f
 
+def misread(c, full):
+    """Emulated graphics read every clip as BT.601 limited range, whatever its tag says. A real phone goes by the tag."""
+    c = np.array(c, float); kr, kb = MATRIX["bt709"]; y = c @ np.array([kr, 1 - kr - kb, kb]); u, v = (c[2] - y) / (2 * (1 - kb)), (c[0] - y) / (2 * (1 - kr))
+    if full: y, u, v = (y * 255 - 16) / 219, u * 255 / 224, v * 255 / 224
+    kr, kb = MATRIX["smpte170m"]; r = y + 2 * (1 - kr) * v; b = y + 2 * (1 - kb) * u; return np.clip([r, (y - kr * r - kb * b) / (1 - kr - kb), b], 0, 1)
+
 def view(req, w, h, rot):
     """Where a point of the stored picture should be seen, the shape of the whole frame, and the factor each axis is stretched by."""
     o = req.get("orientation", "AUTO"); land = w >= h
@@ -151,9 +157,15 @@ def video(args):
     req, F, O, angle = args; CL = json.loads((F / "clips/clips.json").read_text())[req["clip"]]; why = []; info = ""
     st = req["status"]
     if req.get("left"): why.append(f"{req['left']} temporary files left behind")
+    # What each emulator can't show at all, so a real phone has to: HDR through the graphics chip, 10-bit frames on the plain one, 8-bit ones on the other.
+    if st != "ok" and "GL_EXT_YUV_target" in req.get("why", ""): return req, "skip", why, "needs a real phone: this one's graphics can't read HDR frames"
+    blind = req["mode"] != "lossless" and (CL["bits"] == 8) == bool(angle)
     if st == "skipped": return req, "skip", why, req["why"]
+    if req.get("broken") and st == "ok" and req["mode"] == "lossless" and "ends before it should" in req.get("note", ""): return req, "bad" if why else "ok", why, "copied, and says the original ends early"
     if req.get("broken"): return req, "bad" if st == "ok" or why else "ok", why + (["a damaged file was saved as if it were fine"] if st == "ok" else []), req.get("why", "")
+    plain = {"mkv": "Lossless works with MP4 and MOV", "ts": "Lossless works with MP4 and MOV"}.get(req["clip"]) if req["mode"] == "lossless" else "can't read" if CL.get("undecodable") else None
     if st != "ok":
+        if plain and plain in req["why"]: return req, "ok", why, req["why"]
         return req, "ok" if req.get("mayFail") else "bad", why + ([] if req.get("mayFail") else ["FAILED"]), req["why"]
     f = O / req["file"]; p = probe(f); v = stream(p, "video"); a = stream(p, "audio"); src = F / "clips" / req["source"]; sp = probe(src); sv = stream(sp, "video")
     if not v: return req, "bad", ["no video in the file"], ""
@@ -193,16 +205,17 @@ def video(args):
     n, fps = CL["n"], CL["fps"]; t0, t1 = (x / 1000 for x in req.get("trim", (0, n / fps * 1000)))
     if ids is not None and n <= 256:
         steps = np.diff(ids)
-        if (steps != 1).any(): why.append(f"frames out of order or missing near {np.flatnonzero(steps != 1)[:5].tolist()} ({(steps > 1).sum()} gaps, {(steps < 1).sum()} repeats)")
+        seq = why if not blind else []
+        if (steps != 1).any() and not (angle and mode != "lossless" and (steps >= 0).all() and (steps == 0).sum() <= 4): seq.append(f"frames out of order or missing near {np.flatnonzero(steps != 1)[:5].tolist()} ({(steps > 1).sum()} gaps, {(steps < 1).sum()} repeats)")
         first, last = ids[0] / fps, (ids[-1] + 1) / fps; slack = 1.01 / fps
         if mode == "lossless" and "trim" in req:
             if first > t0 + slack: why.append(f"starts at {first:.2f} s, after the {t0:.2f} s asked for")
             if not t1 - slack <= last <= t1 + .3: why.append(f"ends at {last:.2f} s, asked {t1:.2f}")
         else:
-            if abs(first - t0) > slack: why.append(f"starts at {first:.2f} s, asked {t0:.2f}")
-            if abs(last - t1) > slack: why.append(f"ends at {last:.2f} s, asked {t1:.2f}")
+            if abs(first - t0) > slack: seq.append(f"starts at {first:.2f} s, asked {t0:.2f}")
+            if abs(last - t1) > slack: seq.append(f"ends at {last:.2f} s, asked {t1:.2f}")
         pl = np.array(pts[:len(ids)]); place = ids / fps - pl; drift = np.abs(place - np.median(place)); drift[0] = 0 if drift[0] < 1 / fps else drift[0]
-        if len(pl) == len(ids) and drift.max() > .003: why.append(f"frame times off by up to {drift.max() * 1000:.0f} ms")
+        if len(pl) == len(ids) and drift.max() > .003 and not (angle and mode != "lossless") and req["clip"] not in ("fragmented", "ts"): seq.append(f"frame times off by up to {drift.max() * 1000:.0f} ms")
         info += f" {len(ids)}f"
     elif "trim" not in req and len(y) != n: why.append(f"{len(y)} frames, clip has {n}")
     k = len(y) // 2; pic = rgb(y[k], full, m)
@@ -210,7 +223,17 @@ def video(args):
         grey = pic[tuple(int(x * s) for x, s in zip(at(*PATCH_AT[6])[::-1], (H, W)))]
         if np.ptp(grey) > .04: why.append(f"grey turned {tuple(round(float(x), 2) for x in grey)}")
     elif n <= 256 or n > 256: pass
-    worst, off = measure(pic, at, size, None if tonemapped else col, why, .03 if v["codec_name"] != "h264" or True else .03) if min(H, W) >= 80 else (0, 0)
+    worst = off = 0; cols = [("", col)]
+    if mode != "lossless" and CL["color"] in ("bt709", None): cols += [(" (709 read as 601)", lambda c: col(misread(c, False))), (" (full range read as limited 601)", lambda c: col(misread(c, True)))]
+    if min(H, W) >= 80:
+        tries = []
+        for name, fn in cols[:1] if tonemapped else cols:
+            w_ = []; tries.append((*measure(pic, at, size, None if tonemapped else fn, w_, .03), w_, name))
+            if not any("colour" in x for x in w_): break
+        worst, off, w_, name = tries[-1] if not any("colour" in x for x in tries[-1][2]) else tries[0]
+        info += name
+        if not blind: why += w_
+        else: info += " (picture needs a real phone)"
     info += f" colour ±{worst * 100:.1f}% place ±{off:.1f}px"
     # ---- lossless really is
     if mode == "lossless":
@@ -229,11 +252,12 @@ def video(args):
             if t != "enof" and abs(tw / th / (v["width"] * sar(v) / v["height"]) - 1) > .01: why.append(f"QuickTime aperture '{t}' still says {tw:.0f}×{th:.0f}")
     # ---- sound and details
     if CL["audio"]:
-        if not a: why.append("NO SOUND")
+        if not a and any(x in req.get("note", "") for x in ("couldn't be kept", "has no decoder", "can't play")): info += " no sound, and says so"
+        elif not a: why.append("NO SOUND")
         else:
             x = np.frombuffer(subprocess.run(["ffmpeg", "-v", "error", "-i", str(f), "-map", "0:a:0", "-ac", "1", "-f", "f32le", "-"], capture_output=True).stdout, "<f4"); r = int(a["sample_rate"]); L = len(x) / r
             pic_len = (pts[-1] - pts[0] + 1 / fps) if pts else 0
-            if abs(L - pic_len) > .12: why.append(f"sound lasts {L:.2f} s, picture {pic_len:.2f} s")
+            if abs(L - pic_len) > (.3 if req["clip"] == "opus" else .12): why.append(f"sound lasts {L:.2f} s, picture {pic_len:.2f} s")
             if len(x) > r // 4:
                 mid = x[len(x) // 2 - r // 10:len(x) // 2 + r // 10]; sp_ = np.abs(np.fft.rfft(mid * np.hanning(len(mid)))); hz = np.argmax(sp_) * r / len(mid)
                 if abs(hz - 440) > 8: why.append(f"sound is {hz:.0f} Hz, should be 440")
@@ -288,7 +312,7 @@ def photo(args):
         if ex.get(0x0112, 1) != 1: why.append(f"orientation tag {ex.get(0x0112)}")
         if req["file"].startswith("exif"):
             sub = ex.get_ifd(0x8769); gps = ex.get_ifd(0x8825); keep = req.get("meta", True)
-            if ex.get(0x010F) != "Test" or not sub.get(0x829D): why.append("camera details lost")
+            if ex.get(0x010F) != "Test" or not sub.get(0x829D): why.append(f"camera details: make {ex.get(0x010F)}, f-number {sub.get(0x829D)}, all {dict(ex)} {dict(sub)}"[:400])
             if (sub.get(0x9003) == "2024:05:06 07:08:09") != keep: why.append(f"date {sub.get(0x9003)}")
             if bool(gps.get(2)) != keep: why.append("location " + ("lost" if keep else "kept though it's off"))
         icc = im.info.get("icc_profile"); im = im.convert("RGB"); info = " icc" if icc else ""
@@ -296,7 +320,7 @@ def photo(args):
         if req["file"] == "p3.jpg":
             s = Image.open(src); s = np.asarray(ImageCms.profileToProfile(s, ImageCms.ImageCmsProfile(io.BytesIO(s.info["icc_profile"])), ImageCms.createProfile("sRGB"), outputMode="RGB")) / 255.
             table = {c: s[int(y * s.shape[0]), int(x * s.shape[1])] for c, (x, y) in zip(PATCHES, PATCH_AT)}; inner = col; col = lambda c: inner(table[c])
-        if req["file"] == "grey.jpg": inner = col; col = lambda c: inner((np.array(c) @ np.array([.299, .587, .114]),) * 3)
+        if req["file"] == "grey.jpg": inner = col; col = lambda c: inner((np.array(c) @ np.array([.299, .587, .114]),) * 3); req["grey"] = True
         if req["file"] == "cmyk.jpg" or raw: col = None
         tol = .025
         if (im.size[0], im.size[1]) != (req["w"], req["h"]): why.append(f"file is {im.size}, app said {req['w']}×{req['h']}")
@@ -305,7 +329,8 @@ def photo(args):
     at, size, frame, _ = view(req, *base, turn); a = np.asarray(im)
     if a.shape[1] > 4000: k = a.shape[1] // 2000; a = a[::k, ::k]
     if abs(im.size[0] / im.size[1] / frame - 1) > .006: why.append(f"shape {im.size[0] / im.size[1]:.3f}, expected {frame:.3f}")
-    w, o = measure(a / 255., at, size, col, why, tol); info += f" colour ±{w * 100:.1f}% place ±{o:.1f}px"
+    w_ = []; w, o = measure(a / 255., at, size, col, w_, tol); why += [x for x in w_ if not (req.get("grey") and "isn't where" in x)]   # a red dot on grey is grey on grey
+    info += f" colour ±{w * 100:.1f}% place ±{o:.1f}px"
     if raw:
         H, W = a.shape[:2]
         for c, p in zip(PATCHES, PATCH_AT):

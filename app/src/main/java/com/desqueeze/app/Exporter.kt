@@ -92,18 +92,25 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
         val f = (if (fps > 0) fps.toDouble() else 30.0).coerceAtMost(60.0)
         if (w0 <= maxW && DeviceCaps.supports(mime, w0, h0, f)) return Triple(w0, h0, null)
         val s0 = minOf(1f, maxW.toFloat() / w0)
-        fun search(minS: Float, ok: (Int, Int) -> Boolean): Pair<Int, Int>? {
+        val shape = w0.toDouble() / h0
+        fun search(minS: Float, off: Double, ok: (Int, Int) -> Boolean): Pair<Int, Int>? {
             var s = s0
             while (s > minS) {
                 // Exact (even) size first, so the shape is kept exactly (multiples of 16 turned 1080 into 1072);
-                // then multiples of 16 for encoders that insist on them.
+                // then multiples of 16 for encoders that insist on them, where that changes the shape by no more than [off].
                 for ((w, h) in listOf(even(w0 * s) to even(h0 * s), align16(w0 * s) to align16(h0 * s)))
-                    if (w in 2..maxW && h >= 2 && ok(w, h)) return w to h
+                    if (w in 2..maxW && h >= 2 && kotlin.math.abs(w.toDouble() / h / shape - 1) <= off && ok(w, h)) return w to h
                 s -= 0.005f
             }
             return null
         }
-        val fit = search(0.2f) { w, h -> DeviceCaps.supports(mime, w, h, f) } ?: search(0.05f) { w, h -> DeviceCaps.supportsSize(mime, w, h) }
+        // The largest size that keeps the shape; one that's off by up to 1% only when it's clearly larger.
+        // (Any multiple of 16 used to do, which showed small exports up to 6% too wide.)
+        val real: (Int, Int) -> Boolean = { w, h -> DeviceCaps.supports(mime, w, h, f) }
+        val exact = search(0.2f, 0.004, real); val near = search(0.2f, 0.01, real)
+        fun area(p: Pair<Int, Int>) = p.first.toLong() * p.second
+        val fit = (if (exact != null && near != null) (if (area(exact) >= area(near) * 0.85) exact else near) else exact ?: near)
+            ?: search(0.2f, 9.0, real) ?: search(0.05f, 9.0) { w, h -> DeviceCaps.supportsSize(mime, w, h) }
         if (fit != null) {
             val (w, h) = fit
             return Triple(w, h, if (w == w0 && h == h0) null else "Scaled to ${w}×${h} to fit this phone's encoder (shape kept).")
@@ -127,6 +134,8 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
         }.getOrNull().orEmpty().any { it == "soun" }
         return if (sound) "This clip's sound is in a format this phone doesn't recognise, so it may be missing here. Lossless keeps it." else null
     }
+
+    private fun noDecoder(sound: String) = "The sound ($sound) couldn't be kept: this phone has no decoder for it, and an MP4 can't carry it as it is. Lossless keeps it."
 
     /** Checks the calling coroutine's job, for blocking loops that can't suspend. */
     private suspend fun cancelFlag(): () -> Boolean {
@@ -152,6 +161,8 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
         val cfg = cfgOf(job0)
         // Tagged never reframes: formats need the picture stretched into a new frame.
         val job = (if (tagged) job0.copy(format = OutFormat.ORIGINAL, fill = false, res = OutRes.AUTO) else job0).copy(cfg = cfg)
+        if (!withContext(Dispatchers.IO) { seesPicture(ctx, job.video.uri) }) throw IllegalStateException(
+            "This phone can't read ${job.video.codec} video, so it can't be re-encoded here. Lossless works: it copies the picture as it is.")
         val hevcOk = hasEncoder(MimeTypes.VIDEO_H265)
         val first = if (cfg.codec == Codec.HEVC && hevcOk) MimeTypes.VIDEO_H265 else MimeTypes.VIDEO_H264
         val other = if (first == MimeTypes.VIDEO_H265) MimeTypes.VIDEO_H264 else if (hevcOk) MimeTypes.VIDEO_H265 else null
@@ -180,7 +191,9 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
         // The 10-bit pipeline copies audio as-is and converts PCM to AAC. Other audio that an MP4 can't carry (e.g. AC-3)
         // would be lost there, while the regular export converts what the phone can decode. Keeping the sound wins.
         val audioProblem = if (a10 != null) withContext(Dispatchers.IO) { TenBitPipeline.audioProblem(ctx, job.video.uri) } else null
-        if (a10 != null && audioProblem != null) {
+        // Sound this phone has no decoder for is lost either way: then 10-bit costs nothing.
+        val soundLost = audioProblem != null && withContext(Dispatchers.IO) { !TenBitPipeline.soundDecodable(ctx, job.video.uri) }
+        if (a10 != null && audioProblem != null && !soundLost) {
             Diag.step("10-bit skipped: $audioProblem audio can't be muxed into MP4")
             tenBitNote = "Saved in 8-bit so the sound is kept: this clip's $audioProblem audio can't go into a 10-bit MP4 on this phone, " +
                 "and the 8-bit export converts it to AAC. Lossless keeps both 10-bit and the original audio."
@@ -199,6 +212,7 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
                     val why = (e.message ?: e.javaClass.simpleName).replace("\n", " ").take(160)
                     Diag.step("10-bit failed at ${maxP.get()}%: $why")
                     if (midRun(e)) throw Interrupted(e)
+                    if (MediaSave.isFull(ctx, e)) throw MediaSave.StorageFull(e)
                     tenBitNote = "10-bit export didn't work on this phone ($why), so this clip was saved in 8-bit. You can turn 10-bit off in Settings."
                     onProgress(0)
                     null
@@ -216,7 +230,7 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
                         if (main10) "10-bit HEVC (Main 10)" + (job.video.footage.hdr?.takeIf { cfg.keepHdr }?.let { ", kept as $it." } ?: ".") else "Encoded with the 10-bit pipeline, but the encoder reported profile ${rep.profile}.",
                         if (!rep.yuvSampling) "This phone's graphics driver converted the colours itself, which may limit precision to 8-bit." else null,
                         rep.audioNote, unheard(job),
-                        rep.audioDropped?.let { "The audio ($it) couldn't be kept: an MP4 can't carry it on this phone. Turn 10-bit off in Settings to have it converted to AAC, or use Lossless." },
+                        rep.audioDropped?.let { if (soundLost) noDecoder(it) else "The audio ($it) couldn't be kept: an MP4 can't carry it on this phone. Turn 10-bit off in Settings to have it converted to AAC, or use Lossless." },
                         a.note).joinToString(" "))
                 }
             } finally { tmp.delete() }
@@ -225,23 +239,30 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
         var ownSound = withContext(Dispatchers.IO) { PcmToAac.probe(ctx, job.video.uri) != null }
         // Our own stretch step; if this phone's graphics can't run it, the same size gets Media3's before anything smaller is tried.
         var sharp = true
+        // Sound the phone can't decode, and HDR its graphics can't read, end in a note instead of a failed export.
+        var silent = false; var sdrByDecoder = false
         val queue = ArrayDeque(attempts.withIndex().toList())
         while (queue.isNotEmpty()) {
             val (i, a) = queue.first()
             try {
                 maxP.set(0)
                 Diag.step("Attempt ${i + 1}: ${a.mime} ${a.w}x${a.h}")
-                val done = runOnce(job, a, onProgress, tagged, ownSound, sharp)
+                val done = runOnce(job, a, onProgress, tagged, ownSound, sharp, silent, sdrByDecoder)
                 Speed.recordEncode(ctx, pixels(a), done.encodeSecs)
                 return ExportResult(done.name, a.w, a.h,
-                    listOfNotNull(if (tagged) taggedNote(job, a) else null, tenBitNote, a.note, done.soundNote, unheard(job), if (i > 0) "First choice failed (${lastError?.code}); retried automatically." else null)
+                    listOfNotNull(if (tagged) taggedNote(job, a) else null, tenBitNote, a.note, done.soundNote,
+                        if (silent) noDecoder(job.video.audio?.substringBefore(',') ?: "unknown format") else null,
+                        if (sdrByDecoder) "This phone's graphics can't work on HDR video, so this was saved as normal video (SDR). Lossless keeps the HDR." else null,
+                        unheard(job), if (i > 0) "First choice failed (${lastError?.code}); retried automatically." else null)
                         .joinToString(" ").ifEmpty { null })
             } catch (e: ExportFailure) {
                 Diag.step("Attempt ${i + 1} failed at ${maxP.get()}%: ${e.message?.replace("\n", " ")}")
                 lastError = e
                 if (midRun(e)) throw Interrupted(e)
                 if (ownSound && e.soundFailed) { ownSound = false; onProgress(0); continue }
+                if (!silent && !ownSound && e.soundUndecodable) { silent = true; onProgress(0); continue }
                 if (sharp && e.pictureFailed) { sharp = false; onProgress(0); continue }
+                if (!sdrByDecoder && e.pictureFailed && job.video.isHdr && android.os.Build.VERSION.SDK_INT >= 31) { sdrByDecoder = true; onProgress(0); continue }
                 if (!e.retriable) throw e
                 queue.removeFirst()
                 onProgress(0)
@@ -259,7 +280,7 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
         Diag.step("Lossless: start, output $name")
         val g = job.geo; val t0 = System.nanoTime()
         // Trim first (copying the compressed samples, no re-encode), then tag the result.
-        var trimmed: LosslessTrim.Result? = null
+        var trimmed: LosslessTrim.Result? = null; var cutShort = false
         val saved = try {
             val src = job.trim?.let { (a, b) ->
                 Diag.step("Lossless trim ${a}..${b} ms")
@@ -270,11 +291,12 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
             val half = if (trimmed != null) 50 else 0
             // An untrimmed copy keeps the file's own metadata; a trimmed one is rebuilt, so date and location are written back.
             val meta = sourceMeta(job, cfg)
+            var whole = true
             saveStream(cfg, if (trimmed != null) name.removeSuffix(".$ext") + ".mp4" else name,
                 if (trimmed == null && ext == "mov") "video/quicktime" else "video/mp4", meta?.takenMs) { out ->
-                PaspWriter.write(ctx, src, out, job.squeeze, g.storedHorizontal,
+                whole = PaspWriter.write(ctx, src, out, job.squeeze, g.storedHorizontal,
                     if (g.extraRotation != 0) g.rotation else null, if (trimmed != null) meta?.header else null, cancelled) { p -> onProgress(half + p * (100 - half) / 100) }
-            }
+            }.also { cutShort = !whole }
         } finally { trimmed?.file?.delete() }
         Speed.recordCopy(ctx, job.video.sizeBytes * job.lengthMs / maxOf(1L, job.video.durationMs), (System.nanoTime() - t0) / 1e9)
         Diag.step("Lossless: done")
@@ -285,7 +307,9 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
             "Lossless: original pixels kept, tagged $hs:$vs pixel aspect" + (if (g.extraRotation != 0) ", shown rotated ${g.rotation}°" else "") +
                 ". Displays as ${g.outW}×${g.outH}." +
                 (if (t != null) " Trimmed ${fmtDuration(t.actualStartMs)}–${fmtDuration(t.actualEndMs)} (starts on the nearest keyframe)." else "") +
-                (t?.notes?.takeIf { it.isNotEmpty() }?.joinToString(" ", prefix = " ") ?: ""))
+                (t?.notes?.takeIf { it.isNotEmpty() }?.joinToString(" ", prefix = " ") ?: "") +
+                (if (!saved.inGallery) " Your gallery may not list it, because this phone doesn't know the format: it's in Movies/${cfg.folder}." else "") +
+                (if (cutShort) " The original file ends before it should (it may be only partly copied), and so does this copy." else ""))
     }
 
     private fun outName(job: ExportJob, tagged: Boolean = false) =
@@ -349,14 +373,15 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
         } finally { tmp.delete() }
     }
 
-    private suspend fun runOnce(job: ExportJob, a: Attempt, onProgress: (Int) -> Unit, tagged: Boolean, ownSound: Boolean, sharp: Boolean): Done {
+    private suspend fun runOnce(job: ExportJob, a: Attempt, onProgress: (Int) -> Unit, tagged: Boolean, ownSound: Boolean, sharp: Boolean,
+                                silent: Boolean, sdrByDecoder: Boolean): Done {
         val cfg = cfgOf(job)
         val effects = mutableListOf<Effect>()
         val g = job.geo
         // The de-squeezed size: the output itself, or for a format one that still covers the target.
         val k = if (job.format == OutFormat.ORIGINAL) 1f else maxOf(a.w.toFloat() / g.outW, a.h.toFloat() / g.outH).coerceAtMost(1f)
         val pw = if (job.format == OutFormat.ORIGINAL) a.w else even(g.outW * k); val ph = if (job.format == OutFormat.ORIGINAL) a.h else even(g.outH * k)
-        val hdr = job.video.isHdr && cfg.keepHdr; val pq = job.video.footage.transfer == 16
+        val hdr = job.video.isHdr && cfg.keepHdr && !sdrByDecoder; val pq = job.video.footage.transfer == 16
         // LUT at its strength and the colour controls, as one cube (the same one the preview shows).
         val look = lookCube(job)
         // Our own step stretches sharper than Media3's (and can put a look on HDR). Not for a picture that keeps its size, or
@@ -389,11 +414,12 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
                     setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setStartPositionMs(a).setEndPositionMs(b).build())
                 }
             }.build()
-            val item = EditedMediaItem.Builder(media).setEffects(Effects(listOf(), effects)).setRemoveAudio(ownSound).build()
+            val item = EditedMediaItem.Builder(media).setEffects(Effects(listOf(), effects)).setRemoveAudio(ownSound || silent).build()
             // This builder keeps whatever tracks the clip has; naming the tracks up front would add silence to a clip without sound.
             @Suppress("DEPRECATION")
             val composition = Composition.Builder(EditedMediaItemSequence.Builder(item).build())
-                .setHdrMode(if (isHdr && cfg.keepHdr) Composition.HDR_MODE_KEEP_HDR
+                .setHdrMode(if (hdr) Composition.HDR_MODE_KEEP_HDR
+                            else if (sdrByDecoder) Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_MEDIACODEC
                             else Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
                 .build()
 
@@ -419,8 +445,10 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
                         .addListener(object : Transformer.Listener {
                             override fun onCompleted(c: Composition, r: ExportResult_) { main.removeCallbacks(poll); if (cont.isActive) cont.resume(Unit) }
                             override fun onError(c: Composition, r: ExportResult_, e: ExportException) {
-                                main.removeCallbacks(poll); tmp.delete()
-                                if (cont.isActive) cont.resumeWithException(ExportFailure(e, a, bitrate))
+                                main.removeCallbacks(poll)
+                                // On a full phone smaller tries would only fill it up again: that ends the export, and says so.
+                                val full = MediaSave.isFull(ctx, e); tmp.delete()
+                                if (cont.isActive) cont.resumeWithException(if (full) MediaSave.StorageFull(e) else ExportFailure(e, a, bitrate))
                             }
                         }).build()
                     val holder = ProgressHolder()
@@ -486,6 +514,8 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
         val code: String = e.errorCodeName
         /** The PCM converter gave up, not the picture or the storage. */
         val soundFailed = generateSequence<Throwable>(e) { it.cause }.take(8).any { it is PcmMuxer.SoundFailed }
+        /** The clip's sound, not its picture, is in a format the phone has no decoder for. */
+        val soundUndecodable = e.codecInfo?.let { !it.isVideo && it.isDecoder } == true
         val pictureFailed = e.errorCode == ExportException.ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED
         val retriable = e.errorCode in setOf(
             ExportException.ERROR_CODE_ENCODER_INIT_FAILED, ExportException.ERROR_CODE_ENCODING_FAILED,
@@ -521,6 +551,19 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
         fun hasEncoder(mime: String) = DeviceCaps.infos
             .any { it.isEncoder && it.supportedTypes.any { t -> t.equals(mime, true) } }
 
+        /**
+         * Whether Android finds the clip's picture. For a format it doesn't know (ProRes on most phones) Media3 would export
+         * the sound alone and call it done.
+         */
+        fun seesPicture(ctx: Context, uri: android.net.Uri): Boolean {
+            val ex = android.media.MediaExtractor()
+            return try {
+                ex.setDataSource(ctx, uri, null)
+                ex.trackCount == 0 || (0 until ex.trackCount).any { ex.getTrackFormat(it).getString(android.media.MediaFormat.KEY_MIME)?.startsWith("video/") == true }
+            } catch (_: Exception) { true   // the export itself says what's wrong
+            } finally { ex.release() }
+        }
+
         /** Removes temp files a killed export left in the cache (see [MediaSave.sweepTemp]); call off the main thread at startup. */
         fun sweepTemp(ctx: Context) = MediaSave.sweepTemp(ctx)
     }
@@ -546,8 +589,10 @@ private fun friendly(e: ExportException): String = when (e.errorCode) {
     ExportException.ERROR_CODE_DECODER_INIT_FAILED, ExportException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ->
         "This phone can't decode this video (codec or 10-bit not supported in hardware)."
     ExportException.ERROR_CODE_IO_FILE_NOT_FOUND -> "Source file not found."
-    else -> "Export failed: ${e.errorCodeName}" + (e.message?.let { " – $it" } ?: "")
+    else -> if (generateSequence<Throwable>(e) { it.cause }.take(8).any { it is java.io.EOFException }) CUT_SHORT else "Export failed: ${e.errorCodeName}" + (e.message?.let { " – $it" } ?: "")
 }
+
+private const val CUT_SHORT = "This clip ends before it should: the file is damaged, or it was only partly copied. Try copying it from the camera again."
 
 private fun rootCause(e: Throwable): String? {
     var c: Throwable? = e.cause; var last: Throwable? = null

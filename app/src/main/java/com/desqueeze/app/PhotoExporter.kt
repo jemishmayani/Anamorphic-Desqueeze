@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
+import android.graphics.Matrix
 import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
@@ -15,7 +16,9 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.roundToInt
 
 /** One photo picked for de-squeezing: size as shown (orientation applied); for DNG, the full RAW image's size. */
-data class PhotoItem(val uri: Uri, val name: String, val width: Int, val height: Int, val isDng: Boolean = false)
+data class PhotoItem(val uri: Uri, val name: String, val width: Int, val height: Int, val isDng: Boolean = false,
+    /** A DNG's Orientation (1 = as stored). Android's own RAW decoder ignores it. */
+    val orientation: Int = 1)
 
 /** File type for photos that have to be rendered. */
 enum class PhotoFormat(val label: String, val ext: String, val mime: String) {
@@ -73,7 +76,7 @@ class PhotoExporter(private val ctx: Context, private val settings: Settings, pr
         fun probe(ctx: Context, uri: Uri): PhotoItem? = try {
             val name = displayName(ctx, uri)
             val dng = if (isDng(ctx, uri, name)) dngInfo(ctx, uri) else null
-            if (dng != null) PhotoItem(uri, name, if (dng.turned) dng.rawHeight else dng.rawWidth, if (dng.turned) dng.rawWidth else dng.rawHeight, isDng = true)
+            if (dng != null) PhotoItem(uri, name, if (dng.turned) dng.rawHeight else dng.rawWidth, if (dng.turned) dng.rawWidth else dng.rawHeight, isDng = true, orientation = dng.orientation)
             else probeDecoded(ctx, uri, name)
         } catch (_: Exception) { null }
 
@@ -91,7 +94,26 @@ class PhotoExporter(private val ctx: Context, private val settings: Settings, pr
          * Decodes upright, in software memory. When the result would exceed [maxPixels] it is decoded smaller
          * (by pixel count, which doesn't depend on orientation). [maxSide] limits it further, e.g. for the preview.
          */
-        fun decode(ctx: Context, uri: Uri, look: PhotoLook, maxSide: Int = Int.MAX_VALUE, maxPixels: Long = MAX_OUTPUT_PIXELS): Bitmap =
+        fun decode(ctx: Context, item: PhotoItem, look: PhotoLook, maxSide: Int = Int.MAX_VALUE, maxPixels: Long = MAX_OUTPUT_PIXELS): Bitmap =
+            upright(decode(ctx, item.uri, look, maxSide, maxPixels), item)
+
+        /**
+         * A decoded DNG turned the way it should be shown. Android decodes RAW the way the sensor was read and leaves its
+         * Orientation out, so portrait RAW photos came out lying on their side (and stretched along the wrong axis).
+         */
+        private fun upright(b: Bitmap, item: PhotoItem): Bitmap {
+            val o = item.orientation
+            if (!item.isDng || o !in 2..8) return b
+            // Turned already (a decoder that does follow it): the picture then has the shown shape, not the stored one.
+            if (o >= 5 && item.width != item.height && (b.width > b.height) == (item.width > item.height)) return b
+            val m = Matrix().apply {
+                when (o) { 2 -> setScale(-1f, 1f); 3 -> setRotate(180f); 4 -> setScale(1f, -1f); 5 -> { setRotate(90f); postScale(-1f, 1f) }
+                    6 -> setRotate(90f); 7 -> { setRotate(-90f); postScale(-1f, 1f) }; 8 -> setRotate(-90f) }
+            }
+            return Bitmap.createBitmap(b, 0, 0, b.width, b.height, m, false).also { if (it !== b) b.recycle() }
+        }
+
+        private fun decode(ctx: Context, uri: Uri, look: PhotoLook, maxSide: Int = Int.MAX_VALUE, maxPixels: Long = MAX_OUTPUT_PIXELS): Bitmap =
             ImageDecoder.decodeBitmap(ImageDecoder.createSource(ctx.contentResolver, uri)) { d, info, _ ->
                 d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                 val w = info.size.width.toDouble(); val h = info.size.height.toDouble()
@@ -101,7 +123,7 @@ class PhotoExporter(private val ctx: Context, private val settings: Settings, pr
                 if (s < 0.999) d.setTargetSize((w * s).roundToInt().coerceAtLeast(1), (h * s).roundToInt().coerceAtLeast(1))
             }
 
-        fun displayName(ctx: Context, uri: Uri): String = runCatching {
+        fun displayName(ctx: Context, uri: Uri): String = if (uri.scheme == "file") uri.lastPathSegment ?: "photo.jpg" else runCatching {
             ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
                 if (c.moveToFirst()) c.getString(0) else null
             }
@@ -171,7 +193,7 @@ class PhotoExporter(private val ctx: Context, private val settings: Settings, pr
         val cube = LookBuilder.build(look.lutId?.let { luts.load(it) }, look.lutStrength, look.color)
         check()
         val cap = outputPixelCap(ctx)
-        val src = decode(ctx, item.uri, look, maxPixels = cap)
+        val src = decode(ctx, item, look, maxPixels = cap)
         // Some phones decode only the small preview embedded in a RAW file; say so instead of quietly shrinking it.
         val srcW = src.width; val srcH = src.height
         val previewOnly = item.isDng && maxOf(srcW, srcH) < 0.7f * maxOf(item.width, item.height)
@@ -222,8 +244,11 @@ class PhotoExporter(private val ctx: Context, private val settings: Settings, pr
             }.getOrNull() ?: runCatching {
                 val cap = outputPixelCap(ctx)
                 val src = decode(ctx, item.uri, look.copy(lutId = null, color = ColorAdjust()), maxPixels = cap)
-                val (pw, ph) = outputSize(src.width, src.height, look, cap)
-                val pic = render(src, look, null, pw, ph, recycleSrc = true)
+                // A preview follows the file's Orientation like the RAW does, so it's stretched along the RAW's own axis.
+                val asStored = !info.turned || item.width == item.height || (src.width > src.height) == (info.rawWidth > info.rawHeight)
+                val stored = look.copy(vertical = if (asStored) !rawHorizontal else look.vertical)
+                val (pw, ph) = outputSize(src.width, src.height, stored, cap)
+                val pic = render(src, stored, null, pw, ph, recycleSrc = true)
                 val jpeg = java.io.ByteArrayOutputStream().also { pic.compress(Bitmap.CompressFormat.JPEG, 92, it) }.toByteArray()
                 pic.recycle()
                 DngTagger.setPreview(tmp, jpeg, pw, ph)

@@ -80,7 +80,7 @@ object LosslessTrim {
                 if (info.presentationTimeUs >= 0) muxer.writeSampleData(outV, buf, info)
                 lastV = maxOf(lastV, t)
                 pcm?.writeTo(muxer, outA, lastV - base)
-                onProgress(((t - base) * 90 / span).toInt().coerceIn(0, 90))
+                onProgress(((lastV - base) * 90 / span).toInt().coerceIn(0, 90))
                 if (!video.advance()) break
             }
             // Sound to the end of the last frame, not just to its start.
@@ -102,7 +102,8 @@ object LosslessTrim {
             onProgress(100)
             return Result(out, base / 1000, lastV / 1000, notes)
         } catch (e: Throwable) {
-            out.delete(); throw e
+            val full = e !is CancellationException && MediaSave.isFull(ctx, e)
+            out.delete(); throw if (full) MediaSave.StorageFull(e) else e
         } finally {
             try { muxer?.release() } catch (_: Throwable) {}
             video.release(); audio.release(); pcm?.close()

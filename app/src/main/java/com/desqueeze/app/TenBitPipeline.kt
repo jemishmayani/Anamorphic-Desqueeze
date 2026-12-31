@@ -335,6 +335,16 @@ class TenBitPipeline(private val ctx: Context) {
             } finally { runCatching { mux?.release() }; runCatching { tmp?.delete() }; runCatching { ex.release() } }
         }
 
+        /** Whether this phone has a decoder for the clip's sound (it's converted to AAC then). True when there's none or it can't be told. */
+        fun soundDecodable(ctx: Context, uri: Uri): Boolean {
+            val ex = MediaExtractor()
+            return try {
+                ex.setDataSource(ctx, uri, null)
+                val mime = (0 until ex.trackCount).firstNotNullOfOrNull { i -> ex.getTrackFormat(i).getString(MediaFormat.KEY_MIME)?.takeIf { it.startsWith("audio/") } } ?: return true
+                DeviceCaps.infos.any { c -> !c.isEncoder && c.supportedTypes.any { it.equals(mime, true) } }
+            } catch (_: Exception) { true } finally { runCatching { ex.release() } }
+        }
+
         private fun audioName(f: MediaFormat): String = when (val m = f.getString(MediaFormat.KEY_MIME) ?: "") {
             MediaFormat.MIMETYPE_AUDIO_RAW -> "PCM"
             "audio/x-adpcm-ms", "audio/x-adpcm-dvi-ima" -> "ADPCM"

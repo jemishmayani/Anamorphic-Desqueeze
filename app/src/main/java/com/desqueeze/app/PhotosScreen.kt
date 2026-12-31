@@ -113,8 +113,9 @@ private fun startPhotoExport(ctx: android.content.Context, st: AppState, setting
                     if (!st.photoCancel) throw e   // the job itself was cancelled: not this photo's failure
                     st.photoRuns[i] = st.photoRuns[i].copy(state = RunState.FAILED, note = "Cancelled")
                 } catch (e: Throwable) {
-                    st.photoRuns[i] = st.photoRuns[i].copy(state = RunState.FAILED, note = (e.message ?: e.javaClass.simpleName).take(80))
-                    notes += "✗  ${p.name}: ${e.message ?: e.javaClass.simpleName}"
+                    val why = if (MediaSave.isFull(app, e)) "The phone's storage is full. Free up some space and try again." else e.message ?: e.javaClass.simpleName
+                    st.photoRuns[i] = st.photoRuns[i].copy(state = RunState.FAILED, note = why.take(80))
+                    notes += "✗  ${p.name}: $why"
                 }
                 st.photoProgress = (i + 1f) / list.size
             }
@@ -411,7 +412,7 @@ private fun PhotoPreviewBox(st: AppState, luts: LutManager, item: PhotoItem, loo
     var decodeFailed by remember { mutableStateOf(false) }
     val source by produceState<android.graphics.Bitmap?>(null, item.uri) {
         value = withContext(Dispatchers.IO) {
-            try { PhotoExporter.decode(ctx, item.uri, PREVIEW_DECODE_LOOK, maxSide = PREVIEW_MAX_SIDE) }
+            try { PhotoExporter.decode(ctx, item, PREVIEW_DECODE_LOOK, maxSide = PREVIEW_MAX_SIDE) }
             catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { null }
         }
         decodeFailed = value == null

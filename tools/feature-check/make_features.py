@@ -175,7 +175,7 @@ def video(out):
     # ---- how the file is put together
     clip(out, "faststart", mux=["-movflags", "+faststart+write_colr"]); clip(out, "fragmented", mux=["-movflags", "+frag_keyframe+empty_moov+write_colr"])
     clip(out, "qt", ext="mov"); clip(out, "qtrot", ext="mov", rot=90); clip(out, "aperture", ext="mov"); tapt(out / "aperture.avc.mov")
-    clip(out, "tagged133", sar="640:270"); clip(out, "meta", mux=["-metadata", "creation_time=2024-05-06T07:08:09Z", "-metadata", "location=+12.9716+077.5946/"])
+    clip(out, "tagged133", sar="640:270"); clip(out, "meta", mux=["-f", "mov", "-metadata", "creation_time=2024-05-06T07:08:09Z", "-metadata", "location=+12.9716+077.5946/"])
     for c in ("faststart", "fragmented", "qt", "qtrot", "aperture", "tagged133", "meta"):
         case(c, c, squeeze=1.33); case(f"{c}-lossless", c, "lossless", squeeze=1.33); case(f"{c}-trim", c, "lossless", squeeze=1.33, trim=[600, 1500])
     for a in ("ac3", "libmp3lame", "libopus", "flac"):

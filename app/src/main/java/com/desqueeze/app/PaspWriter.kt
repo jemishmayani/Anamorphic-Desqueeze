@@ -30,7 +30,8 @@ object PaspWriter {
         var trailer: ByteArray = ByteArray(0),
     )
 
-    data class TopBox(val type: String, val offset: Long, val size: Long)
+    /** [cut]: the media data, which should go on past the end of the file. */
+    data class TopBox(val type: String, val offset: Long, val size: Long, val cut: Boolean = false)
 
     /**
      * Header metadata to write: the recording time (seconds since 1904, as MP4 stores it) into mvhd/tkhd/mdhd,
@@ -49,20 +50,25 @@ object PaspWriter {
     /**
      * @param storedHorizontal stretch along the stored pixel width (normal) or height (vertical anamorphic).
      * @param rotation new clockwise display rotation for the video track, or null to keep the file's own.
+     * @return false when the source ends before it should (a partly copied file), so the copy does too.
      * @param cancelled checked between 4 MB chunks; true throws [CancellationException] (the caller deletes the output).
      */
     fun write(ctx: Context, src: Uri, out: OutputStream, squeeze: Float?, storedHorizontal: Boolean = true,
-              rotation: Int? = null, meta: Meta? = null, cancelled: () -> Boolean = { false }, onProgress: (Int) -> Unit) {
+              rotation: Int? = null, meta: Meta? = null, cancelled: () -> Boolean = { false }, onProgress: (Int) -> Unit): Boolean {
+        var whole = true
         val pfd = ctx.contentResolver.openFileDescriptor(src, "r") ?: throw IllegalArgumentException("Can't open the source file.")
         // AutoCloseInputStream owns the descriptor, so it is closed exactly once (Android aborts on double close).
         run {
             android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).channel.use { ch ->
                 val boxes = topLevel(ch)
                 Diag.step("Boxes: " + boxes.joinToString { "${it.type}@${it.offset}+${it.size}" }.take(400))
-                val moov = boxes.firstOrNull { b -> b.type == "moov" } ?: throw IllegalArgumentException("Not an MP4/MOV file (no moov box).")
+                val moov = boxes.firstOrNull { b -> b.type == "moov" } ?: throw IllegalArgumentException(
+                    if (boxes.any { b -> b.type == "ftyp" || b.type == "mdat" }) "This file has no header: it's damaged, or the recording was cut off. A repair tool from your camera's maker may rebuild it."
+                    else "Lossless works with MP4 and MOV files, and this one is another kind. Use Re-encode for it.")
+                whole = boxes.none { b -> b.cut }
                 require(moov.size < 256L * 1024 * 1024) { "File header is unusually large." }
                 val moovBytes = readFully(ch, moov.offset, moov.size.toInt())
-                val patched = patchMoov(moovBytes, squeeze, storedHorizontal, rotation, meta, moovBeforeMdat = boxes.any { b -> b.type == "mdat" && b.offset > moov.offset }, moovOffset = moov.offset)
+                val patched = patchMoov(moovBytes, squeeze, storedHorizontal, rotation, meta, moovBeforeMdat = boxes.any { b -> (b.type == "mdat" || b.cut) && b.offset > moov.offset }, moovOffset = moov.offset)
                 val grow = patched.size - moovBytes.size
 
                 Diag.step("Header patched: ${moovBytes.size} -> ${patched.size} bytes; copying")
@@ -88,6 +94,7 @@ object PaspWriter {
             }
         }
         onProgress(100)
+        return whole
     }
 
     fun topLevel(ch: FileChannel): List<TopBox> {
@@ -99,7 +106,7 @@ object PaspWriter {
             val type = String(ByteArray(4).also { a -> h.get(a) }, Charsets.ISO_8859_1)
             if (len == 1L) len = h.long else if (len == 0L) len = size - pos
             if (len < 8 || pos + len > size) { // trailing junk: keep it as-is
-                list += TopBox("????", pos, size - pos); break
+                list += TopBox("????", pos, size - pos, cut = type == "mdat"); break
             }
             list += TopBox(type, pos, len); pos += len
         }

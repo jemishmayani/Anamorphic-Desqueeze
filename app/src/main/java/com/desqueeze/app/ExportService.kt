@@ -115,9 +115,10 @@ object ExportController {
                     } catch (e: Throwable) {
                         ensureActive()   // a failure caused by cancelling is a cancel, not a failed clip
                         Diag.step("FAILED: ${e.javaClass.simpleName}: ${e.message}")
-                        log += "✗  #$num  ${vid.name}\n    ${e.message ?: e.javaClass.simpleName}"
+                        val why = if (MediaSave.isFull(app, e)) MediaSave.FULL else e.message ?: e.javaClass.simpleName
+                        log += "✗  #$num  ${vid.name}\n    $why"
                         failed++; failedUris += vid.uri
-                        if (i < st.runs.size) st.runs[i] = st.runs[i].copy(state = RunState.FAILED, note = e.message ?: e.javaClass.simpleName)
+                        if (i < st.runs.size) st.runs[i] = st.runs[i].copy(state = RunState.FAILED, note = why)
                     }
                     st.progress = maxOf(st.progress, (i + 1f) / n)
                 }

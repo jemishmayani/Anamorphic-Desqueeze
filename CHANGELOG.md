@@ -2,6 +2,34 @@
 
 All notable changes to Anamorphic De-Squeeze. Newest first.
 
+## v1.48 — 2026-12-31
+
+### Fixed
+- **A LUT or colour change on an HDR clip no longer stops the export.** Dolby Vision clips, and HLG / HDR10 clips on phones without the 10-bit route, failed every time a look was on them. They now export as HDR with the look, and the look shows live in the preview (it used to say "tap Before / After" instead).
+- **Editing one photo no longer changes the others.** Photos you hadn't edited yet silently took over the squeeze, crop, LUT and colour of the one you were working on.
+- **LUTs with their own input range (`DOMAIN_MIN` / `DOMAIN_MAX`, `LUT_3D_INPUT_RANGE`) give the right colours.** The range was applied to the result instead of the picture. LUT files that start with a byte order mark import too.
+- **Lossless works in QuickTime for clips that carry QuickTime's own display size** (iPhone, Atomos, Final Cut): they still showed squeezed there. Clips turned on their side are also placed correctly.
+- **Lossless copies of clips recorded in fragments keep playing.** The header grew by a few bytes, and the fragments' positions weren't moved along.
+- **Colour labels that only the video stream carries are read.** Such BT.2020 or HLG clips were taken for ordinary BT.709, and a 10-bit export labelled them so.
+- **Back goes to the previous step** (and closes Before / After) instead of leaving the app.
+- **"Change clips" with a file that can't be read keeps your batch** instead of emptying it. The same clip shared twice is added once.
+- **Re-encoding a format the phone can't read (ProRes on most phones) no longer ends in a file with sound and no picture** that was called done. The app says so and points to Lossless, which works.
+- **Exports scaled down to fit the phone's encoder keep their shape.** They were rounded to steps of 16 pixels, which made them slightly too wide or narrow: up to about 1% on large clips, more on small ones.
+- **Portrait RAW photos are saved upright and stretched the right way** when they go through JPEG or PNG on phones that ignore a RAW file's own orientation.
+- **A full phone is called a full phone.** The export stopped with "Muxer error"; now it says the storage is full, and stops instead of trying smaller sizes.
+- **Clips with sound the phone has no decoder for (AC-3, for one) export with the picture and a note,** instead of failing with "can't decode this video".
+- **HDR clips can still be saved as SDR on phones whose graphics can't read HDR frames** (Android 12 and later): the phone's decoder converts them.
+- Lossless copies in a format your gallery doesn't list say where the file is, and can be opened and shared.
+- A Lossless copy of a file that ends before it should says so.
+- MKV, TS and fragmented clips show their real frame rate, and Lossless explains why it can't take an MKV or TS file.
+- Progress no longer steps backwards during a Lossless trim.
+- RAW previews of cameras whose active area starts on an odd row or column had their colours swapped.
+- A trimmed 10-bit export was one frame longer than the same trim in 8-bit.
+- The format preview follows a changed orientation.
+
+### Improved
+- **Sharper de-squeezed pictures.** Re-encode, Tagged with a crop, 10-bit and photos now stretch with a four-pixel (Catmull-Rom) filter instead of blending two pixels, which keeps clearly more fine detail.
+
 ## v1.47 — 2026-12-27
 
 ### Changed

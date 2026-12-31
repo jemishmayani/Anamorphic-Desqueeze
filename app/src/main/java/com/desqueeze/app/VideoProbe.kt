@@ -36,6 +36,8 @@ object VideoProbe {
                 c.getColumnIndex(OpenableColumns.SIZE).takeIf { it >= 0 }?.let { size = c.getLong(it) }
             }
         }
+        // Some file managers share a plain file, which nobody can be asked about.
+        if (uri.scheme == "file") uri.path?.let { p -> val f = java.io.File(p); name = f.name; size = f.length() }
         // 1) Header analysis: works for any camera / codec, even ones this phone can't decode.
         var footage = try {
             ctx.contentResolver.openFileDescriptor(uri, "r")?.let { pfd ->
@@ -89,6 +91,8 @@ object VideoProbe {
                 val frames = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)?.toLongOrNull()
                 if (frames != null && dur > 0) fps = frames * 1000f / dur
             }
+            // Neither knows it for some files (recorded in fragments, MKV, TS): measured from the frames' own times.
+            if (fps <= 0f) fps = measuredFps(ctx, uri)
             // 3) Thumbnail only. (Never used for gamma: intros, fades and title cards would mislead.)
             val bmp = mmr.getScaledFrameAtTime(minOf(dur * 500L, 1_000_000L), MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 320, 320)
             if (bmp != null) {
@@ -121,6 +125,21 @@ object VideoProbe {
             footage.masteringInfo, footage.bitDepth, footage.make, footage.logHints, null))
         Diag.step("Gamma for $name: ${footage.gamma.diagnosis}")
         return VideoInfo(uri, name, w, h, rot, codec, fps, bitDepth, color, audio != null, dur, size, footage, audio, thumb)
+    }
+
+    /** Frame rate from the times of the first frames; 0 when it can't be read. */
+    private fun measuredFps(ctx: Context, uri: Uri): Float {
+        val ex = MediaExtractor()
+        return try {
+            ex.setDataSource(ctx, uri, null)
+            val t = (0 until ex.trackCount).firstOrNull { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true } ?: return 0f
+            ex.selectTrack(t)
+            val times = ArrayList<Long>()
+            while (times.size < 150 && ex.sampleTime >= 0) { times += ex.sampleTime; if (!ex.advance()) break }
+            // Frames are stored out of order, so the last few read may still miss one: leave them out.
+            times.sort(); val used = if (times.size > 40) times.dropLast(16) else times
+            if (used.size < 2 || used.last() <= used.first()) 0f else (used.size - 1) * 1_000_000f / (used.last() - used.first())
+        } catch (_: Exception) { 0f } finally { ex.release() }
     }
 
     private fun audioLabel(f: MediaFormat): String {

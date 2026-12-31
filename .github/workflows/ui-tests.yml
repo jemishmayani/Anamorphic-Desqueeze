@@ -67,6 +67,8 @@ jobs:
             sh tools/export-check/push_clips.sh clips
             sh tools/feature-check/push_features.sh features
             adb logcat -G 16M
+            # The emulator's own launcher sometimes hangs on these machines; its "isn't responding" box would cover the app.
+            adb shell settings put global hide_error_dialogs 1
             for c in ${{ matrix.part.tests }}; do echo "== $c" | tee -a out/instrument.txt; timeout 2400 adb shell am instrument -w -e class com.desqueeze.app.$c com.desqueeze.app.test/androidx.test.runner.AndroidJUnitRunner | tee -a out/instrument.txt; done
             adb exec-out run-as com.desqueeze.app tar c files/shots > out/shots.tar || true
             adb exec-out run-as com.desqueeze.app tar c files/exports > out/exports.tar || true
@@ -98,6 +100,8 @@ jobs:
           for f in sorted(pathlib.Path("out/shots").glob("*.png")):
               im = Image.open(f).convert("RGB"); im.thumbnail((1000, 1000)); b = io.BytesIO(); im.save(b, "JPEG", quality=62)
               print("SHOT", f.stem, base64.b64encode(b.getvalue()).decode())
+          for n in ("ten-trim",):
+              for f in pathlib.Path("files/feature-out").glob(n + ".*"): print("FILE", f.name, base64.b64encode(f.read_bytes()).decode())
           PY
       - name: Keep results
         if: always()
