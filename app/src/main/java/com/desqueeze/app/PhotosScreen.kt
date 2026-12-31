@@ -544,12 +544,12 @@ private fun PhotoSavePage(st: AppState, settings: Settings, luts: LutManager) {
             }
             fun n(k: Int, what: String) = "$k $what${if (k == 1) "" else "s"}"
             if (fmt == PhotoFormat.DNG) {
-                line(true, "${n(dng.size, "DNG file")} stay RAW, untouched: the de-squeeze and edge crop are written as DNG tags, so Lightroom, " +
+                line(true, "${n(dng.size, "DNG file")} ${if (dng.size == 1) "stays" else "stay"} RAW, untouched: the de-squeeze and edge crop are written as DNG tags, so Lightroom, " +
                     "Adobe Camera Raw and Photoshop open them at full resolution, de-squeezed. A de-squeezed preview is embedded for the gallery " +
                     "(as sharp as this phone can decode the RAW).")
                 val graded = dng.count { val l = st.lookOf(it); l.lutId != null || !l.color.isNeutral }
                 if (graded > 0) line(false, "LUT and colour aren't applied to RAW (${n(graded, "DNG")} have them). Apply them in your RAW editor, or pick JPEG or PNG.")
-                if (other > 0) line(false, "${n(other, "photo")} that aren't RAW will be saved as JPEG.")
+                if (other > 0) line(false, "${n(other, "photo")} that ${if (other == 1) "isn't" else "aren't"} RAW will be saved as JPEG.")
             } else {
                 line(true, if (fmt == PhotoFormat.JPEG) "JPEG at quality 100: visually lossless and widely supported."
                     else "PNG keeps every pixel exactly, but files are several times larger and some apps don't keep camera details (EXIF).")
