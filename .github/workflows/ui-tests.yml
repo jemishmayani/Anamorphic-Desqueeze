@@ -102,6 +102,9 @@ jobs:
               print("SHOT", f.stem, base64.b64encode(b.getvalue()).decode())
           for n in ("ten-trim",):
               for f in pathlib.Path("files/feature-out").glob(n + ".*"): print("FILE", f.name, base64.b64encode(f.read_bytes()).decode())
+          for n in ("photo-photo-domain", "photo-photo-lut", "photo-raw", "photo-raw6", "photo-raw6-jpeg", "photo-raw6-jpg", "photo-rawodd"):
+              for f in pathlib.Path("files/feature-out").glob(n + ".jp*g"):
+                  im = Image.open(f).convert("RGB"); im.thumbnail((700, 700)); b = io.BytesIO(); im.save(b, "JPEG", quality=80); print("SHOT", f.stem, base64.b64encode(b.getvalue()).decode())
           PY
       - name: Keep results
         if: always()
