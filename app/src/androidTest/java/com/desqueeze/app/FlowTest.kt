@@ -114,7 +114,10 @@ class FlowTest {
             if (n != null && n.isEnabled && n.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)) return
             Thread.sleep(200)
         }
-        throw AssertionError("no “$text” button to press")
+        fun texts(n: android.view.accessibility.AccessibilityNodeInfo?): List<String> = if (n == null) emptyList() else
+            listOfNotNull((n.text ?: n.contentDescription)?.toString()?.let { if (n.isEnabled) it else "$it (off)" }) + (0 until n.childCount).flatMap { texts(n.getChild(it)) }
+        val root = ins.uiAutomation.rootInActiveWindow
+        throw AssertionError("no “$text” button to press; on screen: ${root?.packageName} ${texts(root)}; the app: busy=${st.busy || st.photoBusy} ${st.screen} ${st.photoStep}")
     }
     private fun shot(name: String, spec: JSONObject? = null) {
         clearBoxes()
