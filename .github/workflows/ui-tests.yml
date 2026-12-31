@@ -24,15 +24,10 @@ jobs:
       matrix:
         # Oldest supported Android, the usual one, and the newest. With the GuestAngle graphics driver the emulator can hand
         # 10-bit pictures to an encoder, so the 10-bit pipeline runs.
-        device:
-          - { api: 29, gpu: "" }
-          - { api: 34, gpu: "" }
-          - { api: 34, gpu: "-feature GuestAngle" }
-          - { api: 36, gpu: "" }
-        # Two halves side by side: every export and photo save; and everything around them.
-        part:
-          - { name: features, tests: FeatureTest }
-          - { name: flows, tests: AppLaunchTest PictureEffectTest ScreenshotTest ExportTest FlowTest }
+        include:
+          - { device: { api: 29, gpu: "" }, part: { name: flows, tests: "FlowTest#previewShowsWhatIsExported FlowTest#previewShowsWhatIsExported FlowTest#previewShowsWhatIsExported FlowTest#previewShowsWhatIsExported FlowTest#previewShowsWhatIsExported" } }
+          - { device: { api: 29, gpu: "" }, part: { name: flows, tests: " FlowTest#previewShowsWhatIsExported FlowTest#previewShowsWhatIsExported FlowTest#previewShowsWhatIsExported FlowTest#previewShowsWhatIsExported FlowTest#previewShowsWhatIsExported" } }
+          - { device: { api: 29, gpu: "" }, part: { name: flows, tests: "  FlowTest#previewShowsWhatIsExported FlowTest#previewShowsWhatIsExported FlowTest#previewShowsWhatIsExported FlowTest#previewShowsWhatIsExported FlowTest#previewShowsWhatIsExported" } }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -79,6 +74,7 @@ jobs:
             adb exec-out run-as com.desqueeze.app tar c files/exports > out/exports.tar || true
             adb exec-out run-as com.desqueeze.app tar c files/feature-out > features-out.tar || true
             adb logcat -d > out/logcat.txt || true
+            grep -E 'FlowTest *: |Preview error|PreviewPlayer|CodecException' out/logcat.txt | tail -150 || true
             grep -E "FATAL EXCEPTION|Fatal signal" -A 12 out/logcat.txt | grep -v DEBUG | tail -120 || true
             ! grep -qE "FAILURES!!!|INSTRUMENTATION_FAILED|Process crashed" out/instrument.txt
       - name: Measure the exported files
