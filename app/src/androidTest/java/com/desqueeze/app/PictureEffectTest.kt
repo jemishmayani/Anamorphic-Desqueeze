@@ -28,6 +28,7 @@ import kotlin.math.sin
 @OptIn(UnstableApi::class)
 @RunWith(AndroidJUnit4::class)
 class PictureEffectTest {
+    private var read = ""
     private val ctx = InstrumentationRegistry.getInstrumentation().targetContext
 
     /** Runs [fx] on one [w] x [h] picture of light values (r, g, b per pixel) and returns the result's pixels. */
@@ -54,7 +55,9 @@ class PictureEffectTest {
                     GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, o.fboId)
                     out = FloatArray(o.width * o.height * 4)
                     if (hdr) { val b = ByteBuffer.allocateDirect(out.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
-                        GLES30.glReadPixels(0, 0, o.width, o.height, GLES30.GL_RGBA, GLES30.GL_FLOAT, b); b.get(out)
+                        GLES30.glGetError(); GLES30.glReadPixels(0, 0, o.width, o.height, GLES30.GL_RGBA, GLES30.GL_FLOAT, b); b.get(out)
+                        val i = IntArray(2); val e = GLES30.glGetError(); GLES30.glGetIntegerv(GLES30.GL_IMPLEMENTATION_COLOR_READ_TYPE, i, 0); GLES30.glGetIntegerv(GLES30.GL_IMPLEMENTATION_COLOR_READ_FORMAT, i, 1)
+                        read = "read error $e, status ${GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)}, native ${i[1]}/${i[0]}, all ${out.toList()}"
                     } else { val b = ByteBuffer.allocateDirect(out.size)
                         GLES30.glReadPixels(0, 0, o.width, o.height, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, b); for (i in out.indices) out[i] = (b.get(i).toInt() and 255) / 255f }
                 }
@@ -78,11 +81,12 @@ class PictureEffectTest {
         for ((isPq, light) in listOf<Pair<Boolean, (Double) -> Double>>(false to ::hlg, true to ::pq)) {
             val signals = listOf(doubleArrayOf(.1, .5, .75), doubleArrayOf(.7, .3, .55), doubleArrayOf(.45, .45, .45), doubleArrayOf(0.0, .6, .2))
             val px = FloatArray(12) { light(signals[it / 3][it % 3]).toFloat() }
+            run(PictureEffect(null, isPq), 4, 1, px, true); val bare = read
             val (size, got) = run(PictureEffect(swap(), isPq), 4, 1, px, true)
             assertEquals(4, size[0])
             signals.forEachIndexed { i, s ->
                 val want = doubleArrayOf(light(s[2]), light(s[1] / 2), light(s[0]))
-                for (c in 0..2) assertEquals("pq=$isPq colour $i channel $c", want[c], got[i * 4 + c].toDouble(), maxOf(want[c] * .025, 4e-4))
+                for (c in 0..2) assertEquals("pq=$isPq colour $i channel $c ($read; without a look: $bare)", want[c], got[i * 4 + c].toDouble(), maxOf(want[c] * .025, 4e-4))
             }
         }
     }
