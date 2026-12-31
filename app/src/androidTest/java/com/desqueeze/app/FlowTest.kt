@@ -106,7 +106,10 @@ class FlowTest {
         val end = System.currentTimeMillis() + 15_000
         while (System.currentTimeMillis() < end) {
             clearBoxes()
-            var n = ins.uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText(text)?.firstOrNull()
+            // Compose doesn't answer a search by text, so the tree is walked.
+            fun find(n: android.view.accessibility.AccessibilityNodeInfo?): android.view.accessibility.AccessibilityNodeInfo? =
+                if (n == null || n.text?.toString() == text || n.contentDescription?.toString() == text) n else (0 until n.childCount).firstNotNullOfOrNull { find(n.getChild(it)) }
+            var n = find(ins.uiAutomation.rootInActiveWindow)
             while (n != null && !n.isClickable) n = n.parent
             if (n != null && n.isEnabled && n.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)) return
             Thread.sleep(200)
