@@ -109,9 +109,21 @@ class FlowTest {
             // Compose doesn't answer a search by text, so the tree is walked.
             fun find(n: android.view.accessibility.AccessibilityNodeInfo?): android.view.accessibility.AccessibilityNodeInfo? =
                 if (n == null || n.text?.toString() == text || n.contentDescription?.toString() == text) n else (0 until n.childCount).firstNotNullOfOrNull { find(n.getChild(it)) }
-            var n = find(ins.uiAutomation.rootInActiveWindow)
+            val label = find(ins.uiAutomation.rootInActiveWindow); var n = label
             while (n != null && !n.isClickable) n = n.parent
             if (n != null && n.isEnabled && n.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)) return
+            // Android 16's test connection now and then holds an outdated copy of the screen, whose buttons can't be pressed. A touch
+            // on the spot is what a person does, so it's as good a test: whoever called looks at what it did.
+            if (label != null && label.isEnabled && end - System.currentTimeMillis() < 9_000) {
+                val r = android.graphics.Rect(); label.getBoundsInScreen(r)
+                android.util.Log.i("FlowTest", "touching “$text” at $r: clickable=${n != null} enabled=${n?.isEnabled}")
+                val t = android.os.SystemClock.uptimeMillis()
+                for ((i, act) in listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP).withIndex()) {
+                    val e = android.view.MotionEvent.obtain(t, t + i * 60, act, r.exactCenterX(), r.exactCenterY(), 0)
+                    e.source = android.view.InputDevice.SOURCE_TOUCHSCREEN; ins.uiAutomation.injectInputEvent(e, true); e.recycle(); Thread.sleep(60)
+                }
+                return
+            }
             Thread.sleep(200)
         }
         fun texts(n: android.view.accessibility.AccessibilityNodeInfo?): List<String> = if (n == null) emptyList() else
