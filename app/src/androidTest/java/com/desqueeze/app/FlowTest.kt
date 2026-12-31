@@ -292,7 +292,7 @@ class FlowTest {
         load("base"); main { st.memory.playing = false; st.step = Step.Frame; st.desqueezed = true }
         for (s in Scope.entries.filter { it != Scope.OFF }) {
             main { st.scope = s; st.scopeStats = null; st.scopeLarge = true }
-            until("a reading from $s") { st.scopeStats != null }; Thread.sleep(700); shot("scope-${s.name.lowercase()}")
+            until("a reading of the picture from $s", 60_000) { st.scopeStats.let { it != null && it.p50 > 1 } }; Thread.sleep(700); shot("scope-${s.name.lowercase()}")
             val r = main { st.scopeStats!! }
             assertEquals("$s: the grey background is 45 IRE", 45f, r.p50, 1.5f)
             assertEquals("$s: nothing is clipped", 0f, r.clippedPct, .2f); assertEquals("$s: nothing is crushed", 0f, r.crushedPct, .2f)
