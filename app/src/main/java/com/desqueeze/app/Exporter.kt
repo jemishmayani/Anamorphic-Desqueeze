@@ -221,6 +221,10 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
                 if (rep != null) {
                     val secs = (System.nanoTime() - t0) / 1e9
                     val cancelled = cancelFlag()
+                    // Asked to keep HDR, an encoder can still label its file as normal video: say that, not "kept as HLG".
+                    val asked = job.video.footage.transfer?.takeIf { cfg.keepHdr && (it == 16 || it == 18) }
+                    val label = if (asked == null) null else withContext(Dispatchers.IO) { runCatching { java.io.FileInputStream(tmp).channel.use { FootageAnalyzer.analyze(it).transfer } }.getOrNull() }
+                    val mislabelled = asked != null && label != null && label != asked
                     val name = withContext(Dispatchers.IO) { saveOutput(tmp, job, tagged, cancelled) }
                     Diag.step("Saved")
                     Speed.recordEncode(ctx, pixels(a), secs)
@@ -228,7 +232,8 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
                         rep.profile == android.media.MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10
                     return ExportResult(name, a.w, a.h, listOfNotNull(
                         if (tagged) taggedNote(job, a) else null,
-                        if (main10) "10-bit HEVC (Main 10)" + (job.video.footage.hdr?.takeIf { cfg.keepHdr }?.let { ", kept as $it." } ?: ".") else "Encoded with the 10-bit pipeline, but the encoder reported profile ${rep.profile}.",
+                        if (main10) "10-bit HEVC (Main 10)" + (if (mislabelled) ", but this phone's encoder labelled it as normal video, so players will show it pale. Lossless keeps it as ${job.video.footage.hdr}."
+                            else job.video.footage.hdr?.takeIf { cfg.keepHdr }?.let { ", kept as $it." } ?: ".") else "Encoded with the 10-bit pipeline, but the encoder reported profile ${rep.profile}.",
                         if (!rep.yuvSampling) "This phone's graphics driver converted the colours itself, which may limit precision to 8-bit." else null,
                         rep.audioNote, unheard(job),
                         rep.audioDropped?.let { if (soundLost) noDecoder(it) else "The audio ($it) couldn't be kept: an MP4 can't carry it on this phone. Turn 10-bit off in Settings to have it converted to AAC, or use Lossless." },

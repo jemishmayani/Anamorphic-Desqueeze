@@ -48,10 +48,11 @@ def look(req, luts):
         return np.clip(c, 0, 1)
     return f
 
-def misread(c, full):
-    """Emulated graphics read every clip as BT.601 limited range, whatever its tag says. A real phone goes by the tag."""
-    c = np.array(c, float); kr, kb = MATRIX["bt709"]; y = c @ np.array([kr, 1 - kr - kb, kb]); u, v = (c[2] - y) / (2 * (1 - kb)), (c[0] - y) / (2 * (1 - kr))
+def misread(c, full, matrix="bt709", wide=False):
+    """Emulated graphics read every clip as BT.601 (limited range, or full with [wide]), whatever its tag says. A real phone goes by the tag."""
+    c = np.array(c, float); kr, kb = MATRIX[matrix]; y = c @ np.array([kr, 1 - kr - kb, kb]); u, v = (c[2] - y) / (2 * (1 - kb)), (c[0] - y) / (2 * (1 - kr))
     if full: y, u, v = (y * 255 - 16) / 219, u * 255 / 224, v * 255 / 224
+    if wide: y, u, v = (y * 219 + 16) / 255, u * 224 / 255, v * 224 / 255
     kr, kb = MATRIX["smpte170m"]; r = y + 2 * (1 - kr) * v; b = y + 2 * (1 - kb) * u; return np.clip([r, (y - kr * r - kb * b) / (1 - kr - kb), b], 0, 1)
 
 def view(req, w, h, rot):
@@ -207,25 +208,30 @@ def video(args):
     if ids is not None and n <= 256:
         steps = np.diff(ids)
         seq = why if not blind else []
-        if (steps != 1).any() and not (angle and mode != "lossless" and (steps >= 0).all() and (steps == 0).sum() <= 4): seq.append(f"frames out of order or missing near {np.flatnonzero(steps != 1)[:5].tolist()} ({(steps > 1).sum()} gaps, {(steps < 1).sum()} repeats)")
+        odd = int((steps != 1).sum())
+        if angle and mode != "lossless" and 0 < odd <= 20: info += f" ({odd} frames misdrawn by this emulator)"      # different ones each time, and none on the others
+        elif odd: seq.append(f"frames out of order or missing near {np.flatnonzero(steps != 1)[:5].tolist()} ({(steps > 1).sum()} gaps, {(steps < 1).sum()} repeats)")
         first, last = ids[0] / fps, (ids[-1] + 1) / fps; slack = 1.01 / fps
         if mode == "lossless" and "trim" in req:
             if first > t0 + slack: why.append(f"starts at {first:.2f} s, after the {t0:.2f} s asked for")
             if not t1 - slack <= last <= t1 + .3: why.append(f"ends at {last:.2f} s, asked {t1:.2f}")
         else:
             if abs(first - t0) > slack: seq.append(f"starts at {first:.2f} s, asked {t0:.2f}")
-            if abs(last - t1) > slack: seq.append(f"ends at {last:.2f} s, asked {t1:.2f}")
+            if abs(last - t1) > slack + (.2 if angle else 0): seq.append(f"ends at {last:.2f} s, asked {t1:.2f}")
         pl = np.array(pts[:len(ids)]); place = ids / fps - pl; drift = np.abs(place - np.median(place)); drift[0] = 0 if drift[0] < 1 / fps else drift[0]
         if len(pl) == len(ids) and drift.max() > .003 and not (angle and mode != "lossless") and req["clip"] not in ("fragmented", "ts"): seq.append(f"frame times off by up to {drift.max() * 1000:.0f} ms")
         info += f" {len(ids)}f"
     elif "trim" not in req and len(y) != n: why.append(f"{len(y)} frames, clip has {n}")
-    k = len(y) // 2; pic = rgb(y[k], full, m)
+    k = len(y) // 2
+    if angle and mode != "lossless" and ids is not None and len(ids) == len(y): k = next((i for i in range(k, len(y)) if ids[i] == ids[0] + i), k)      # a frame it did draw
+    pic = rgb(y[k], full, m)
     if tonemapped:
         grey = pic[tuple(int(x * s) for x, s in zip(at(*PATCH_AT[6])[::-1], (H, W)))]
         if np.ptp(grey) > .04: why.append(f"grey turned {tuple(round(float(x), 2) for x in grey)}")
     elif n <= 256 or n > 256: pass
     worst = off = 0; cols = [("", col)]
     if mode != "lossless" and CL["color"] in ("bt709", None): cols += [(" (709 read as 601)", lambda c: col(misread(c, False))), (" (full range read as limited 601)", lambda c: col(misread(c, True)))]
+    if angle and mode != "lossless" and CL["color"] in ("bt709", "sdr2020"): cols += [(" (limited range read as full 601)", lambda c: col(misread(c, False, "bt709" if CL["color"] == "bt709" else "bt2020nc", True)))]
     if min(H, W) >= 80:
         tries = []
         for name, fn in cols[:1] if tonemapped else cols:

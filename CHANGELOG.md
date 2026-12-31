@@ -19,6 +19,7 @@ All notable changes to Anamorphic De-Squeeze. Newest first.
 - **A full phone is called a full phone.** The export stopped with "Muxer error"; now it says the storage is full, and stops instead of trying smaller sizes.
 - **Clips with sound the phone has no decoder for (AC-3, for one) export with the picture and a note,** instead of failing with "can't decode this video".
 - **HDR clips can still be saved as SDR on phones whose graphics can't read HDR frames** (Android 12 and later): the phone's decoder converts them.
+- If a phone's encoder labels a kept-HDR export as normal video, the result says so.
 - Lossless copies in a format your gallery doesn't list say where the file is, and can be opened and shared.
 - A Lossless copy of a file that ends before it should says so.
 - ProRes, MKV, TS and fragmented clips show their real frame rate, and Lossless explains why it can't take an MKV or TS file.
