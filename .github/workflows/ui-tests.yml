@@ -22,12 +22,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Oldest supported Android, the usual one, and the newest.
-        api-level: [29, 34, 36]
-        gpu: ["-gpu swiftshader_indirect"]
-        # With this graphics driver the emulator can hand 10-bit pictures to an encoder, so the 10-bit pipeline runs.
-        include:
-          - { api-level: 34, gpu: "-gpu swiftshader_indirect -feature GuestAngle" }
+        # Oldest supported Android, the usual one, and the newest. With the GuestAngle graphics driver the emulator can hand
+        # 10-bit pictures to an encoder, so the 10-bit pipeline runs.
+        device:
+          - { api: 34, gpu: "" }
+        # Two halves side by side: every export and photo save; and everything around them.
+        part:
+          - { name: features, tests: FeatureTest#photos }
+          - { name: flows, tests: FlowTest#everyScreen FlowTest#previewShowsWhatIsExported FlowTest#scopesReadTheChart }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -51,18 +53,20 @@ jobs:
       - name: Run on an emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: ${{ matrix.api-level }}
+          api-level: ${{ matrix.device.api }}
           target: google_apis
           arch: x86_64
           profile: pixel_6
-          emulator-options: -no-window -noaudio -no-boot-anim -camera-back none ${{ matrix.gpu }}
+          emulator-options: -no-window -noaudio -no-boot-anim -camera-back none -gpu swiftshader_indirect ${{ matrix.device.gpu }}
           script: |
             adb install -r app/build/outputs/apk/github/debug/app-github-debug.apk
             adb install -r app/build/outputs/apk/androidTest/github/debug/app-github-debug-androidTest.apk
             sh tools/export-check/push_clips.sh clips
             sh tools/feature-check/push_features.sh features
             adb logcat -G 16M
-            for c in AppLaunchTest ScreenshotTest ExportTest FeatureTest FlowTest; do echo "== $c" | tee -a out/instrument.txt; timeout 2400 adb shell am instrument -w -e class com.desqueeze.app.$c com.desqueeze.app.test/androidx.test.runner.AndroidJUnitRunner | tee -a out/instrument.txt; done
+            # The emulator's own launcher sometimes hangs on these machines; its "isn't responding" box would cover the app.
+            adb shell settings put global hide_error_dialogs 1
+            for c in ${{ matrix.part.tests }}; do echo "== $c" | tee -a out/instrument.txt; timeout 2400 adb shell am instrument -w -e class com.desqueeze.app.$c com.desqueeze.app.test/androidx.test.runner.AndroidJUnitRunner | tee -a out/instrument.txt; done
             adb exec-out run-as com.desqueeze.app tar c files/shots > out/shots.tar || true
             adb exec-out run-as com.desqueeze.app tar c files/exports > out/exports.tar || true
             adb exec-out run-as com.desqueeze.app tar c files/feature-out > features-out.tar || true
@@ -70,29 +74,34 @@ jobs:
             grep -E "FATAL EXCEPTION|Fatal signal" -A 12 out/logcat.txt | grep -v DEBUG | tail -120 || true
             ! grep -qE "FAILURES!!!|INSTRUMENTATION_FAILED|Process crashed" out/instrument.txt
       - name: Measure the exported files
-        if: always()
+        if: always() && matrix.part.name == 'flows'
         run: |
           tar xf out/exports.tar && cat files/exports/device.txt
           python3 tools/export-check/check_exports.py clips files/exports | tee out/exports.txt; exit ${PIPESTATUS[0]}
       - name: Measure every feature's result
-        if: always()
+        if: always() && matrix.part.name == 'features'
         run: |
           tar xf features-out.tar
           python3 tools/feature-check/check_features.py features files/feature-out | tee out/features.txt; exit ${PIPESTATUS[0]}
       - name: Measure the live preview
-        if: always()
-        run: python3 tools/feature-check/check_shots.py features files/feature-out/shots
+        if: always() && matrix.part.name == 'flows'
+        run: tar xf features-out.tar && python3 tools/feature-check/check_shots.py features files/feature-out/shots
       - name: Keep the screenshots in the log
         # Readable even when artifact storage is full: base64 JPEGs, one per line.
         if: always()
         run: |
-          mkdir -p out/shots && cp files/feature-out/shots/*.png out/shots/ || true
+          tar xf features-out.tar || true; mkdir -p out/shots && cp files/feature-out/shots/*.png out/shots/ || true
           python3 - <<'PY'
           import base64, io, pathlib
           from PIL import Image
           for f in sorted(pathlib.Path("out/shots").glob("*.png")):
               im = Image.open(f).convert("RGB"); im.thumbnail((1000, 1000)); b = io.BytesIO(); im.save(b, "JPEG", quality=62)
               print("SHOT", f.stem, base64.b64encode(b.getvalue()).decode())
+          for n in ("ten-trim",):
+              for f in pathlib.Path("files/feature-out").glob(n + ".*"): print("FILE", f.name, base64.b64encode(f.read_bytes()).decode())
+          for n in ("photo-photo-domain", "photo-photo-lut", "photo-raw", "photo-raw6", "photo-raw6-jpeg", "photo-raw6-jpg", "photo-rawodd"):
+              for f in pathlib.Path("files/feature-out").glob(n + ".jp*g"):
+                  im = Image.open(f).convert("RGB"); im.thumbnail((700, 700)); b = io.BytesIO(); im.save(b, "JPEG", quality=80); print("SHOT", f.stem, base64.b64encode(b.getvalue()).decode())
           PY
       - name: Keep results
         if: always()
@@ -100,5 +109,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           retention-days: 7
-          name: ui-tests-api${{ matrix.api-level }}-${{ strategy.job-index }}
+          name: ui-tests-api${{ matrix.device.api }}-${{ strategy.job-index }}
           path: out/

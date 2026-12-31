@@ -8,9 +8,6 @@ import android.os.Build
 import android.provider.MediaStore
 import android.view.KeyEvent
 import androidx.lifecycle.Lifecycle
-import androidx.compose.ui.test.junit4.createEmptyComposeRule
-import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -23,7 +20,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
-import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
@@ -35,7 +31,6 @@ import java.io.File
  */
 @RunWith(AndroidJUnit4::class)
 class FlowTest {
-    @get:Rule val rule = createEmptyComposeRule()
     private val ins = InstrumentationRegistry.getInstrumentation()
     private val ctx = ins.targetContext
     private val root = File(ctx.filesDir, "features")
@@ -75,7 +70,7 @@ class FlowTest {
     @After fun tearDown() {
         ins.uiAutomation.setRotation(android.app.UiAutomation.ROTATION_FREEZE_0)
         if (ExportController.state != null) coldStart()
-        app?.close(); clearGallery()
+        runCatching { app?.close() }; clearGallery()   // a share opens a second copy of the screen, which the scenario doesn't know
         Settings(ctx).apply { folder = "AnamorphicDesqueeze"; followRecommendation = true; mode = ExportMode.LOSSLESS }
         ins.uiAutomation.setRotation(android.app.UiAutomation.ROTATION_UNFREEZE)
     }
@@ -97,8 +92,19 @@ class FlowTest {
     }
     private fun export() = main { startExport(ctx, st, ExportController.exporter!!) }
     private fun done(ms: Long = 240_000) = until("the export to finish", ms) { !st.busy && st.exportDone != null }
+    /** Presses the button with [text], the way a finger (or TalkBack) would; Compose's own test rule would stop the app's clock. */
+    private fun tap(text: String) {
+        val end = System.currentTimeMillis() + 15_000
+        while (System.currentTimeMillis() < end) {
+            var n = ins.uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText(text)?.firstOrNull()
+            while (n != null && !n.isClickable) n = n.parent
+            if (n != null && n.isEnabled && n.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)) return
+            Thread.sleep(200)
+        }
+        throw AssertionError("no “$text” button to press")
+    }
     private fun shot(name: String, spec: JSONObject? = null) {
-        rule.waitForIdle(); Thread.sleep(500)
+        Thread.sleep(500)
         val b = ins.uiAutomation.takeScreenshot() ?: return
         File(shots, "$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
         spec?.let { File(shots, "$name.json").writeText(it.toString()) }
@@ -253,7 +259,7 @@ class FlowTest {
         val warm = m.list().first { it.name == "warm33" }.id
         fun look(name: String, clip: String, spec: JSONObject, set: () -> Unit) {
             load(clip); main { st.guides = Guides(); st.memory.playing = false; set() }; main { st.step = Step.Look }
-            Thread.sleep(3500); shot("preview-$name", spec.put("clip", clip).put("mode", "reencode")); main { st.step = Step.Clips }; Thread.sleep(500)
+            Thread.sleep(6000); shot("preview-$name", spec.put("clip", clip).put("mode", "reencode")); main { st.step = Step.Clips }; Thread.sleep(500)
         }
         fun spec(squeeze: Double) = JSONObject().put("squeeze", squeeze)
         val key = { st.keyOf(st.videos[0]) }
@@ -292,10 +298,10 @@ class FlowTest {
         main { ExportController.scope.launchPhotos((1..8).map { photo("exif$it.jpg") } + photo("raw.dng")); st.screen = Screen.Photos }
         until("the photos") { st.photos.size == 9 }
         main { st.photoStep = PhotoStep.Export }; Thread.sleep(900)
-        rule.onNodeWithText("Save 9 photos").performClick(); until("a photo saved") { st.photoRuns.any { it.state == RunState.DONE } }
+        tap("Save 9 photos"); until("a photo saved") { st.photoRuns.any { it.state == RunState.DONE } }
         main { st.photoCancel = true }; until("saving to stop") { !st.photoBusy }
         val n = st.photoRuns.count { it.state == RunState.DONE }; assertTrue("$n", n in 1..8); assertEquals(n, gallery(true).size); assertTrue(gallery(true).none { "unfinished" in it })
         assertEquals(emptyList<String>(), temps())
-        rule.onNodeWithText("Save 9 photos").performClick(); until("saving again", 90_000) { !st.photoBusy && st.photoRuns.count { it.state == RunState.DONE } == 9 }
+        tap("Save 9 photos"); until("saving again", 90_000) { !st.photoBusy && st.photoRuns.count { it.state == RunState.DONE } == 9 }
     }
 }
