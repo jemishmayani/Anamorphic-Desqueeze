@@ -231,11 +231,11 @@ fun PreviewPlayer(
     var texture by remember { mutableStateOf<android.view.TextureView?>(null) }
     // While it plays, the next picture is always a moment away. Paused, there is only one, and it can get lost while the screen
     // is being set up: the preview then stayed black until Play. So a paused preview asks for its picture again until it's there.
+    var blackTries by remember(player, texture) { mutableIntStateOf(0) }   // kept over the seeks, which take the player out of "ready"
     LaunchedEffect(player, texture, glPath, ready) {
         val tv = texture
         if (!glPath || !ready || tv == null) return@LaunchedEffect
-        var tries = 0
-        while (tries < 8) {
+        while (blackTries < 8) {
             delay(500)
             if (player.playWhenReady) return@LaunchedEffect
             val r = gfx.renderer ?: continue
@@ -243,8 +243,10 @@ fun PreviewPlayer(
             val px = IntArray(64)
             val black = runCatching { tv.getBitmap(8, 8)?.let { b -> b.getPixels(px, 0, 8, 0, 0, 8, 8); b.recycle() }; px.all { it and 0xFFFFFF == 0 } }.getOrDefault(false)
             if (!black) return@LaunchedEffect
-            if (r.hasFrame && tries % 2 == 0) r.redraw() else player.seekTo(player.currentPosition)
-            tries++
+            blackTries++
+            // The player does nothing when asked to go where it already is, so it goes a hair aside and straight back.
+            if (r.hasFrame && blackTries % 2 == 1) r.redraw()
+            else { val at = player.currentPosition; player.seekTo(if (at > 0) at - 1 else 1); player.seekTo(at) }
         }
     }
     LaunchedEffect(gfx, lut, lutStrength, lookShown) { gfx.look = if (lookShown) lut else null; gfx.strength = lutStrength; gfx.applyLook() }
