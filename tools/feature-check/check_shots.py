@@ -32,7 +32,8 @@ def main(F, S):
         at, size, frame, _ = view(req, C["w"], C["h"], -C["rot"] % 360); L = look(req, F / "luts"); best = None
         # Cyan and magenta are only in the row of patches: next to each other, they give the picture's place and scale.
         i, k = 3, 4; assert PATCHES[i][0] < .3 and PATCHES[k][1] < .3
-        for col in (L, lambda c: L(misread(c, False))):      # the second is what emulated graphics make of BT.709
+        # The second is what emulated graphics make of BT.709. The player's shading makes a low picture darker, evenly along a row.
+        for col in [lambda c, f=f, l=l: f(c) * l for l in (1, .92, .84, .76, .68) for f in (L, lambda c: L(misread(c, False)))]:
             for b in blobs(top, col(PATCHES[i]), .09):
                 for d in blobs(top, col(PATCHES[k]), .09):
                     if abs(b[2] - d[2]) > 3 or abs(b[3] - d[3]) > 3: continue
@@ -40,13 +41,15 @@ def main(F, S):
                     n = int(np.argmax(np.abs(q - p)))        # the row's direction on screen
                     if abs(g[1 - n] - h[1 - n]) > 3 or (h[n] - g[n]) * (q[n] - p[n]) <= 0: continue
                     s = np.zeros(2); s[n] = (h[n] - g[n]) / (q[n] - p[n]); s[1 - n] = b[2 + 1 - n] / w[1 - n]; t = g - p * s
-                    e = 0; seen = 0
+                    es = []
                     for c, xy in zip(PATCHES, PATCH_AT):
                         u = at(*xy)
                         if not (w[0] / 2 < u[0] < 1 - w[0] / 2 and w[1] / 2 < u[1] < 1 - w[1] / 2): continue
                         x, y = (np.array(u) * s + t).astype(int)
-                        if 0 <= y < a.shape[0] and 0 <= x < a.shape[1]: seen += 1; e = max(e, np.abs(a[y, x] - col(c)).max())
-                        else: e = 1
+                        if 0 <= y < a.shape[0] and 0 <= x < a.shape[1]: es.append(np.abs(a[y, x] - col(c)).max())
+                        else: es.append(1)
+                    # A row that runs down the screen passes under the player's label and buttons: those two or three don't count.
+                    es.sort(); seen = len(es) - (3 if n == 1 else 0); e = es[seen - 1]
                     off = abs(s[0] / s[1] / frame - 1)
                     if best is None or e + off < best[0]: best = (e + off, e, off, s, seen)
         if best is None: print(f"   {j.stem:28}   ✗ the row of patches isn't where the export has it"); bad += 1; continue

@@ -223,7 +223,9 @@ def video(args):
         info += f" {len(ids)}f"
     elif "trim" not in req and len(y) != n: why.append(f"{len(y)} frames, clip has {n}")
     k = len(y) // 2
-    if angle and mode != "lossless" and ids is not None and len(ids) == len(y): k = next((i for i in range(k, len(y)) if ids[i] == ids[0] + i), k)      # a frame it did draw
+    if angle and mode != "lossless" and ids is not None and len(ids) == len(y):       # a frame it drew in full: the one most like its neighbours
+        good = [i for i in range(2, len(y) - 2) if ids[i] == ids[0] + i and ids[i - 1] == ids[i] - 1 and ids[i + 1] == ids[i] + 1] or [k]
+        k = min(good, key=lambda i: np.abs(y[i].astype(int) - y[i - 1]).mean() + np.abs(y[i].astype(int) - y[i + 1]).mean())
     pic = rgb(y[k], full, m)
     if tonemapped:
         grey = pic[tuple(int(x * s) for x, s in zip(at(*PATCH_AT[6])[::-1], (H, W)))]
