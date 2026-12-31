@@ -131,6 +131,15 @@ class FlowTest {
         val root = ins.uiAutomation.rootInActiveWindow
         throw AssertionError("no “$text” button to press; on screen: ${root?.packageName} ${texts(root)}; the app: busy=${st.busy || st.photoBusy} ${st.screen} ${st.photoStep}")
     }
+    /** Whether the video preview has anything but black on it. */
+    private fun pictureShown(): Boolean {
+        fun find(v: android.view.View): android.view.TextureView? = v as? android.view.TextureView
+            ?: (v as? android.view.ViewGroup)?.let { g -> (0 until g.childCount).firstNotNullOfOrNull { find(g.getChildAt(it)) } }
+        var shown = false
+        app!!.onActivity { a -> find(a.window.decorView)?.getBitmap(8, 8)?.let { b ->
+            val px = IntArray(64); b.getPixels(px, 0, 8, 0, 0, 8, 8); b.recycle(); shown = px.any { it and 0xFFFFFF != 0 } } }
+        return shown
+    }
     private fun shot(name: String, spec: JSONObject? = null) {
         clearBoxes()
         Thread.sleep(500)
@@ -300,7 +309,10 @@ class FlowTest {
         val warm = m.list().first { it.name == "warm33" }.id
         fun look(name: String, clip: String, spec: JSONObject, set: () -> Unit) {
             load(clip); main { st.guides = Guides(); st.memory.playing = false; set() }; main { st.step = Step.Look }
-            Thread.sleep(6000); shot("preview-$name", spec.put("clip", clip).put("mode", "reencode")); main { st.step = Step.Clips }; Thread.sleep(500)
+            // The picture has to come by itself while paused; slow machines get time for it, and how long it took is in the log.
+            val t = System.currentTimeMillis(); while (!pictureShown() && System.currentTimeMillis() - t < 25_000) Thread.sleep(250)
+            android.util.Log.i("FlowTest", "preview-$name: ${if (pictureShown()) "picture" else "STILL BLACK"} after ${System.currentTimeMillis() - t} ms")
+            Thread.sleep(3000); shot("preview-$name", spec.put("clip", clip).put("mode", "reencode")); main { st.step = Step.Clips }; Thread.sleep(500)
         }
         fun spec(squeeze: Double) = JSONObject().put("squeeze", squeeze)
         val key = { st.keyOf(st.videos[0]) }
