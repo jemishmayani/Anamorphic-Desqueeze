@@ -95,6 +95,8 @@ fun PreviewPlayer(
     crop: Float = 0f,
     /** Badge text for the look (e.g. "LUT 80% · colour"); defaults to the LUT strength. */
     lookLabel: String? = null,
+    /** The export will keep this clip HDR, so the look goes on its HDR signal (only matters for HDR clips). */
+    keepsHdr: Boolean = true,
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -118,17 +120,17 @@ fun PreviewPlayer(
     // failing LUT preview rebuild the player over and over instead of falling back to the plain preview.
     var fxFailures by remember(v.uri) { mutableIntStateOf(0) }
     // Our own GPU shader draws the look between the player and the screen, so a new LUT or strength shows at once
-    // and the player is never rebuilt for it. HDR clips keep the system's own HDR handling (Media3 effects), and so
-    // does any phone where the shader can't start.
+    // and the player is never rebuilt for it. An HDR clip is shown by the system as it is until it gets a look: from then
+    // on the shader draws it too, converted for the screen. A phone where the shader can't start falls back to Media3 effects.
     var glFailed by remember(v.uri) { mutableStateOf(false) }
-    val glPath = !v.isHdr && !glFailed
+    val glPath = (!v.isHdr || lut != null) && !glFailed
     val useLut = lut != null && lutOn && (glPath || !effectsFailed)
     // What's on screen right now: the look, unless "Before" is being held (instant on the GPU path).
     val lookShown = useLut && !holdBefore
     // Orientation overrides rotate the video view itself (instant), so they never rebuild the player.
     val effectsKey = if (glPath) null else lookShown to (if (lookShown) (appliedStrength * 20).toInt() else -1)
-    val gfx = remember(v.uri) { GlHolder() }
-    // HDR clips (Media3 effects) rebuild the player for every new look, and the Look step makes a new look for each step
+    val gfx = remember(v.uri, keepsHdr) { GlHolder(if (!v.isHdr) 0 else if (v.footage.transfer == 16) 2 else 1, keepsHdr) }
+    // Media3 effects rebuild the player for every new look, and the Look step makes a new look for each step
     // of a colour slider: so a changed look reaches the player only once the slider has rested, like the strength above.
     // Turning the look on or off still applies at once.
     var playerLut by remember(v.uri) { mutableStateOf(lut) }
@@ -153,7 +155,8 @@ fun PreviewPlayer(
                 val fileLandscape = (g.dispW >= g.dispH) == (g.extraRotation % 180 == 0)
                 val h = if (fileLandscape) short * s else maxOf(g.dispW, g.dispH) * s
                 fx += Presentation.createForHeight((h.toInt() / 2) * 2)
-                fx += SingleColorLut.createFromCube(fxLut.toArgbCube(appliedStrength))
+                fx += if (v.isHdr) PictureEffect(LookBuilder.build(fxLut, appliedStrength, ColorAdjust()) ?: fxLut, v.footage.transfer == 16)
+                      else SingleColorLut.createFromCube(fxLut.toArgbCube(appliedStrength))
             }
             if (fx.isNotEmpty()) setVideoEffects(fx) // must be set before prepare()
             setMediaItem(MediaItem.fromUri(v.uri)); repeatMode = Player.REPEAT_MODE_ALL; volume = 0f
@@ -247,7 +250,9 @@ fun PreviewPlayer(
             }
         }.getOrNull() else null
         scope.launch {
-            val pair = runCatching { withContext(Dispatchers.Default) {
+            // HDR: both stills come from the shader itself, so they match the preview (and the export).
+            val hdrPair = if (v.isHdr && glPath) stillsFromShader(gfx, l, g, crop) else null
+            val pair = hdrPair ?: runCatching { withContext(Dispatchers.Default) {
                 val full = Frames.frameAt(ctx, v, atMs, 1280, g.extraRotation, exact = true)
                     ?: Frames.frameAt(ctx, v, atMs, 1280, g.extraRotation, exact = false)
                     ?: viewFrame ?: return@withContext null
@@ -354,7 +359,7 @@ fun PreviewPlayer(
                             gfx.player = player; gfx.input?.let { player.setVideoSurface(it) }
                         }
                     },
-                    onRelease = { _ -> gfx.releaseAll(); texture = null },
+                    onRelease = { tv -> gfx.releaseAll(); if (texture === tv) texture = null },
                     // Same placement as the plain view below: edge-crop zoom, squeezed layout stretched on screen
                     // (the view's buffer keeps one size while the shape animates), orientation override.
                     // v1.39–1.42 drew this view without them, so crop and rotation didn't show in the preview.
@@ -371,7 +376,7 @@ fun PreviewPlayer(
                     },
                     onRelease = { tv ->
                         attached[0]?.let { p -> runCatching { p.clearVideoTextureView(tv) } }
-                        attached[0] = null; texture = null
+                        attached[0] = null; if (texture === tv) texture = null   // the shader's view may be there already
                     },
                     // Laid out at the squeezed shape and stretched on screen. With a live LUT, Media3 fits each
                     // frame into the view keeping its shape, so a view already stretched would show black bars
@@ -477,6 +482,7 @@ fun PreviewPlayer(
 /** Full-quality still: drag the divider to wipe between the original (left) and the LUT (right). */
 @Composable
 internal fun CompareOverlay(before: ImageBitmap, after: ImageBitmap, ratio: Float, onClose: () -> Unit) {
+    androidx.activity.compose.BackHandler(onBack = onClose)
     var split by remember { mutableFloatStateOf(0.5f) }
     Box(Modifier.fillMaxSize().background(Color.Black)
         .pointerInput(Unit) { awaitPointerEventScope { while (true) { awaitPointerEvent().changes.forEach { it.consume() } } } },
@@ -593,8 +599,26 @@ fun StretchOutline(vertical: Boolean, f: Float, show: Boolean, modifier: Modifie
     }
 }
 
+/** Before / After pictures of the frame on screen, drawn by the preview's own shader; null when it can't. */
+private suspend fun stillsFromShader(gfx: GlHolder, look: LutManager.CubeLut, g: Geometry, crop: Float): Pair<ImageBitmap, ImageBitmap>? {
+    val r = gfx.renderer ?: return null
+    // The shader draws the frame before the extra rotation (on screen the view itself is turned).
+    val shape = g.inRatio.coerceAtLeast(0.05f).let { if (g.extraRotation % 180 != 0) 1f / it else it }
+    val (w, h) = if (shape >= 1f) 1280 to (1280 / shape).toInt() else (1280 * shape).toInt() to 1280
+    val (a, b) = r.stills(look, maxOf(2, w), maxOf(2, h)) ?: return null
+    val k = 1f - 2f * crop.coerceIn(0f, 0.4f)
+    return withContext(Dispatchers.Default) {
+        fun placed(p: Bitmap): ImageBitmap {
+            val cw = (p.width * k).toInt().coerceAtLeast(1); val ch = (p.height * k).toInt().coerceAtLeast(1)
+            return Bitmap.createBitmap(p, (p.width - cw) / 2, (p.height - ch) / 2, cw, ch,
+                android.graphics.Matrix().apply { postRotate(g.extraRotation.toFloat()) }, true).asImageBitmap()
+        }
+        placed(a) to placed(b)
+    }
+}
+
 /** The look shader for one clip's preview, and the TextureView it draws into. Main thread only. */
-class GlHolder {
+class GlHolder(private val hdr: Int = 0, private val lookOnHdr: Boolean = true) {
     var player: ExoPlayer? = null
     var renderer: LookRenderer? = null; private set
     val input get() = renderer?.input
@@ -608,7 +632,7 @@ class GlHolder {
     fun listener(onReady: (android.view.Surface) -> Unit, onFail: (Throwable) -> Unit) = object : android.view.TextureView.SurfaceTextureListener {
         override fun onSurfaceTextureAvailable(st: android.graphics.SurfaceTexture, w: Int, h: Int) {
             renderer?.release()
-            renderer = LookRenderer(st, w, h, onInput = onReady, onError = onFail)
+            renderer = LookRenderer(st, w, h, hdr, lookOnHdr, onInput = onReady, onError = onFail)
             handedOver += st
         }
         override fun onSurfaceTextureSizeChanged(st: android.graphics.SurfaceTexture, w: Int, h: Int) { renderer?.resize(w, h) }

@@ -106,7 +106,12 @@ class MainActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize(), color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onBackground) {
                     GlassBackdrop(backdropImg)
                     state.crashLog?.let { log -> CrashDialog(log) { state.crashLog = null } }
-                    BackHandler(state.screen != Screen.Main) {
+                    // Back goes to the page before, and leaves the app only from the first one (or while exporting, when the pages
+                    // are locked: the export carries on in the background).
+                    BackHandler(state.screen == Screen.Main && state.step != Step.Clips && !state.busy) { state.step = Step.entries[state.step.ordinal - 1] }
+                    val photoBack = state.screen == Screen.Photos && state.photoStep != PhotoStep.Photos && !state.photoBusy
+                    BackHandler(photoBack) { state.photoStep = PhotoStep.entries[state.photoStep.ordinal - 1] }
+                    BackHandler(state.screen != Screen.Main && !photoBack) {
                         state.screen = when (state.screen) { Screen.Limits -> Screen.Settings; Screen.Luts -> state.lutsBack; else -> Screen.Main }
                     }
                     AnimatedContent(state.screen, label = "nav", transitionSpec = {
@@ -371,13 +376,18 @@ fun importClips(ctx: android.content.Context, st: AppState, settings: Settings, 
         val errs = mutableListOf<String>()
         val found = try {
             withContext(Dispatchers.IO) {
-                uris.mapIndexedNotNull { i, u ->
+                uris.distinct().mapIndexedNotNull { i, u ->
                     val r = try { VideoProbe.probe(app, u) } catch (e: Exception) { errs += (e.message ?: "Couldn't read this file"); null }
                     withContext(Dispatchers.Main) { st.importing = (i + 1) to uris.size }
                     r
                 }
             }
         } finally { st.importing = null }
+        // Nothing readable was picked: the batch and its edits stay as they were.
+        if (!append && found.isEmpty() && st.videos.isNotEmpty()) {
+            st.status = (errs + "Your clips are unchanged.").joinToString("\n")
+            return@launch
+        }
         // Never swap the list out from under a running export (e.g. clips shared to the app meanwhile): add them.
         val append = append || st.busy
         val known = if (append) st.videos.map { it.uri }.toSet() else emptySet()

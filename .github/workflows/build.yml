@@ -60,15 +60,21 @@ jobs:
           cp app/build/outputs/apk/github/release/*.apk out/AnamorphicDesqueeze.apk
           cp app/build/outputs/bundle/playRelease/*.aab out/AnamorphicDesqueeze-play.aab
           ls -l out
+      # Copies kept for convenience. When the account's artifact storage is full these fail, which used to stop a finished
+      # release from being published, so they may fail; and they're dropped after a while so the storage doesn't fill up.
       - uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: AnamorphicDesqueeze
           path: out/*
+          retention-days: 14
       - name: Keep test and lint reports
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: reports
+          retention-days: 14
           path: |
             app/build/test-results/
             app/build/reports/lint-results-githubDebug.html

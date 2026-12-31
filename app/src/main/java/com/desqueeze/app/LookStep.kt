@@ -161,7 +161,7 @@ fun LookStep(st: AppState, luts: LutManager, memory: PlayheadMemory, panes: Pane
                     Text("Before / After at full quality")
                 }
                 Text("What you see is what you export. Press and hold the video to see it without the look; let go to see it again. " +
-                    "LUTs are only applied in Re-encode, so clips are now recommended for Re-encode.",
+                    "A LUT needs new pixels: it's baked in by Re-encode, and Lossless becomes Tagged + colour.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
@@ -198,7 +198,7 @@ fun LookStep(st: AppState, luts: LutManager, memory: PlayheadMemory, panes: Pane
                 guides = st.guides, compareRequest = st.compareRequest, trim = st.trimFor(v), exposure = st.scope, scopeLarge = st.scopeLarge,
                 onScopeLarge = { st.scopeLarge = it }, scopePos = st.scopePos, onScopePos = { st.scopePos = it }, onScopeClose = { st.scope = Scope.OFF }, onStats = { st.scopeStats = it }, maxHeight = if (panes.wide) previewMax else null,
                 // In Look, press-and-hold compares with and without the look (the Frame step's hold shows it squeezed).
-                showCompare = true, holdForBefore = true, modifier = videoMod)
+                showCompare = true, holdForBefore = true, keepsHdr = st.keepHdrSetting, modifier = videoMod)
         }
     }
 }

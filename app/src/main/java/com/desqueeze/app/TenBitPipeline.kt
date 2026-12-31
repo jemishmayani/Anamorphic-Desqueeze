@@ -90,8 +90,10 @@ class TenBitPipeline(private val ctx: Context) {
         aTrack?.let { aEx.selectTrack(it); aEx.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC) }
 
         // Color aspects of the source, for the YUV -> RGB matrix and the output tags.
-        val standard = inFormat.intOr(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
-        val fullRange = inFormat.intOr(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED) == MediaFormat.COLOR_RANGE_FULL
+        val standard = inFormat.intOr(MediaFormat.KEY_COLOR_STANDARD, when (spec.video.footage.matrix ?: spec.video.footage.primaries) {
+            9, 10 -> MediaFormat.COLOR_STANDARD_BT2020; 5, 6 -> MediaFormat.COLOR_STANDARD_BT601_NTSC; else -> MediaFormat.COLOR_STANDARD_BT709 })
+        val fullRange = inFormat.intOr(MediaFormat.KEY_COLOR_RANGE,
+            if (spec.video.footage.fullRange == true) MediaFormat.COLOR_RANGE_FULL else MediaFormat.COLOR_RANGE_LIMITED) == MediaFormat.COLOR_RANGE_FULL
         // HDR kept as HDR: the pipeline only converts YUV -> RGB -> YUV with the source's own matrix, so HLG / PQ
         // signal values pass through unchanged; the output just has to carry the same tags.
         val srcTransfer = inFormat.intOr(MediaFormat.KEY_COLOR_TRANSFER, -1).takeIf { it == MediaFormat.COLOR_TRANSFER_HLG || it == MediaFormat.COLOR_TRANSFER_ST2084 }
@@ -250,7 +252,7 @@ class TenBitPipeline(private val ctx: Context) {
                 if (outIdx >= 0) {
                     val eos = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                     val t = info.presentationTimeUs
-                    val keep = info.size > 0 && t >= startUs && t <= endUs
+                    val keep = info.size > 0 && t >= startUs && t < endUs
                     dec.releaseOutputBuffer(outIdx, keep)
                     if (keep) {
                         synchronized(frameLock) {
@@ -269,7 +271,7 @@ class TenBitPipeline(private val ctx: Context) {
                         drainEncoder(false)
                         onProgress(((t - startUs) * 100 / durUs).toInt().coerceIn(0, 99))
                     }
-                    if (eos || t > endUs) decodeDone = true
+                    if (eos || t >= endUs) decodeDone = true
                 }
             }
             enc.signalEndOfInputStream()
@@ -441,8 +443,9 @@ private class GlPrograms(yuvAvailable: Boolean, standard: Int, private val fullR
         // Limited range 10-bit: Y 64..940, C 64..960 (as normalized samples).
         val yOff = if (fullRange) 0f else 64f / 1023f; val yScale = if (fullRange) 1f else 1023f / 876f
         val cScale = if (fullRange) 1f else 1023f / 896f
+        val cMid = 512f / 1023f   // neutral is code 512
         val toRgb = """
-            float y = (yuv.x - $yOff) * $yScale; float cb = (yuv.y - 0.5) * $cScale; float cr = (yuv.z - 0.5) * $cScale;
+            float y = (yuv.x - $yOff) * $yScale; float cb = (yuv.y - $cMid) * $cScale; float cr = (yuv.z - $cMid) * $cScale;
             vec3 rgb = vec3(y + ${2f * (1f - kr)} * cr,
                             y - ${2f * kb * (1f - kb) / kg} * cb - ${2f * kr * (1f - kr) / kg} * cr,
                             y + ${2f * (1f - kb)} * cb);
@@ -464,8 +467,10 @@ private class GlPrograms(yuvAvailable: Boolean, standard: Int, private val fullR
         precision highp float; precision highp sampler3D;
         uniform sampler2D uTex; uniform sampler3D uLut; uniform float uLutOn; uniform float uStrength; uniform float uLutN;
         in vec2 vTex; out vec4 o;
+        vec3 texel(vec2 uv) { return texture(uTex, uv).rgb; }
+        ${PictureGl.SHARP}
         void main() {
-            vec3 c = texture(uTex, vTex).rgb;
+            vec3 c = clamp(sharp(vTex), 0.0, 1.0);
             if (uLutOn > 0.5) {
                 vec3 p = clamp(c, 0.0, 1.0) * ((uLutN - 1.0) / uLutN) + 0.5 / uLutN;
                 c = mix(c, texture(uLut, p).rgb, uStrength);
@@ -501,8 +506,7 @@ private class GlPrograms(yuvAvailable: Boolean, standard: Int, private val fullR
         if (lut != null && strength > 0f) {
             val n = lut.size; lutSize = n
             val data = ByteBuffer.allocateDirect(n * n * n * 3 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
-            for (i in 0 until n * n * n) for (c in 0..2)
-                data.put(((lut.data[i * 3 + c] - lut.domainMin[c]) / (lut.domainMax[c] - lut.domainMin[c])).coerceIn(0f, 1f))
+            for (v in lut.data) data.put(v.coerceIn(0f, 1f))
             data.position(0)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, lutTex)
             GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 1)
@@ -557,6 +561,12 @@ private class GlPrograms(yuvAvailable: Boolean, standard: Int, private val fullR
         GLES30.glUniform1f(GLES30.glGetUniformLocation(p2, "uLutN"), lutSize.coerceAtLeast(2).toFloat())
         GLES30.glUniform1f(GLES30.glGetUniformLocation(p2, "uStrength"), strength)
         GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(p2, "uTexM"), 1, false, IDENTITY, 0)
+        // Sharp resampling along whichever stored axis is enlarged (never together with the mipmaps for big reductions).
+        val turned = s.geo.rotation % 180 != 0; val keep = 1f - 2f * s.crop.coerceIn(0f, 0.4f)
+        val (picW, picH) = pictureRect(s)
+        fun up(size: Float, from: Int) = if (!mipmaps && size > from * keep * 1.001f) 1f else 0f
+        GLES30.glUniform2f(GLES30.glGetUniformLocation(p2, "uSize"), srcW.toFloat(), srcH.toFloat())
+        GLES30.glUniform2f(GLES30.glGetUniformLocation(p2, "uCubic"), up(if (turned) picH else picW, srcW), up(if (turned) picW else picH, srcH))
 
         // Picture rectangle in the output (pixels): whole frame for "Original", else fitted / cropped by the de-squeezed shape.
         val (rw, rh) = pictureRect(s)

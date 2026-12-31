@@ -286,7 +286,10 @@ fun FormatSection(st: AppState, settings: Settings, v: VideoInfo, g: Geometry, m
 /** Mini mock-up of the chosen frame with the clip's thumbnail fitted or cropped, at its de-squeezed shape. */
 @Composable
 fun FormatPreview(v: VideoInfo, g: Geometry, f: OutFormat, fill: Boolean, modifier: Modifier = Modifier) {
-    val img = remember(v.thumb) { v.thumb?.asImageBitmap() }
+    // Turned like the export when the orientation was changed here.
+    val img = remember(v.thumb, g.extraRotation) { v.thumb?.let { t ->
+        if (g.extraRotation % 360 == 0) t else android.graphics.Bitmap.createBitmap(t, 0, 0, t.width, t.height,
+            android.graphics.Matrix().apply { postRotate(g.extraRotation.toFloat()) }, true) }?.asImageBitmap() }
     val c = MaterialTheme.colorScheme
     androidx.compose.foundation.Canvas(modifier.aspectRatio(f.aspect).clip(RoundedCornerShape(8.dp)).background(Color.Black)
         .border(1.dp, c.outlineVariant, RoundedCornerShape(8.dp))) {

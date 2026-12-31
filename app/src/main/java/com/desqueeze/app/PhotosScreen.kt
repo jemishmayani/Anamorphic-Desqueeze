@@ -64,6 +64,9 @@ suspend fun addPhotos(ctx: android.content.Context, st: AppState, uris: List<and
             withContext(Dispatchers.IO) { PhotoExporter.probe(ctx, u) }?.let { items += it }
             st.photoImporting = (i + 1) to uris.size
         }
+        // Each photo gets its settings now. (Looking them up in the defaults later made an edit to one photo change every
+        // photo that hadn't been edited yet.)
+        items.forEach { st.photoLooks.putIfAbsent(it.uri.toString(), st.photoDefault) }
         val had = st.photos.isNotEmpty()
         val hadDng = st.photos.any { it.isDng }
         st.photos = (st.photos + items).distinctBy { it.uri.toString() }
@@ -85,6 +88,8 @@ private fun summary(item: PhotoItem, l: PhotoLook, lutName: (String) -> String?)
 private fun startPhotoExport(ctx: android.content.Context, st: AppState, settings: Settings, luts: LutManager, list: List<PhotoItem>) {
     if (st.photoBusy || list.isEmpty()) return
     val fmt = st.photoFormat; val app = ctx.applicationContext
+    // The settings as they are now: an edit while saving can't change photos still waiting.
+    val looks = list.map { st.lookOf(it) }
     st.photoBusy = true; st.photoCancel = false; st.photoProgress = 0f; st.photoRunId++; st.photoResults = emptyList()
     st.photoRuns.clear()
     list.forEach { p ->
@@ -101,7 +106,7 @@ private fun startPhotoExport(ctx: android.content.Context, st: AppState, setting
                 st.photoRuns[i] = st.photoRuns[i].copy(state = RunState.RUNNING, pct = 50)
                 try {
                     // Cancel also stops the photo being saved (nothing of it is kept).
-                    val r = withContext(Dispatchers.IO) { exporter.export(p, st.lookOf(p), fmt, cancelled = { st.photoCancel }) }
+                    val r = withContext(Dispatchers.IO) { exporter.export(p, looks[i], fmt, cancelled = { st.photoCancel }) }
                     st.photoRuns[i] = st.photoRuns[i].copy(state = RunState.DONE, pct = 100, note = "${r.width} × ${r.height}")
                     notes += "✓  ${r.name}" + (r.note?.let { "\n    $it" } ?: "")
                 } catch (e: kotlinx.coroutines.CancellationException) {

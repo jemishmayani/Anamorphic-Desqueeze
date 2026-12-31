@@ -40,7 +40,7 @@ class LookTest {
             val i = (r + g * n + b * n * n) * 3
             data[i] = 1f - r; data[i + 1] = 1f - g; data[i + 2] = 1f - b
         }
-        val inv = LutManager.CubeLut(n, data, floatArrayOf(0f, 0f, 0f), floatArrayOf(1f, 1f, 1f))
+        val inv = LutManager.CubeLut(n, data)
         val half = LookBuilder.build(inv, 0.5f, ColorAdjust())!!.applyTo(intArrayOf(px(255, 0, 255)), 1f)[0]
         for (sh in listOf(16, 8, 0)) assertTrue(kotlin.math.abs(ch(half, sh) - 128) <= 2)
         assertEquals("0% LUT and no colour = no cube", null, LookBuilder.build(inv, 0f, ColorAdjust()))

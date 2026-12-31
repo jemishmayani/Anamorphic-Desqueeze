@@ -73,13 +73,12 @@ object LookBuilder {
             val p = floatArrayOf(r / (n - 1f), g / (n - 1f), b / (n - 1f))
             for (k in 0..2) {
                 c[k] = if (l != null) {
-                    val v = (l.data[i + k] - l.domainMin[k]) / (l.domainMax[k] - l.domainMin[k])
-                    p[k] + (v - p[k]) * s
+                    p[k] + (l.data[i + k] - p[k]) * s
                 } else p[k]
             }
             adjust.apply(c)
             out[i] = c[0].coerceIn(0f, 1f); out[i + 1] = c[1].coerceIn(0f, 1f); out[i + 2] = c[2].coerceIn(0f, 1f)
         }
-        return LutManager.CubeLut(n, out, floatArrayOf(0f, 0f, 0f), floatArrayOf(1f, 1f, 1f))
+        return LutManager.CubeLut(n, out)
     }
 }

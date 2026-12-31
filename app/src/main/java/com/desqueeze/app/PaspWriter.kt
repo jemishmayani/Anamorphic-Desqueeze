@@ -61,9 +61,9 @@ object PaspWriter {
                 Diag.step("Boxes: " + boxes.joinToString { "${it.type}@${it.offset}+${it.size}" }.take(400))
                 val moov = boxes.firstOrNull { b -> b.type == "moov" } ?: throw IllegalArgumentException("Not an MP4/MOV file (no moov box).")
                 require(moov.size < 256L * 1024 * 1024) { "File header is unusually large." }
-                val firstMdat = boxes.firstOrNull { b -> b.type == "mdat" }
                 val moovBytes = readFully(ch, moov.offset, moov.size.toInt())
-                val patched = patchMoov(moovBytes, squeeze, storedHorizontal, rotation, meta, moovBeforeMdat = firstMdat != null && moov.offset < firstMdat.offset)
+                val patched = patchMoov(moovBytes, squeeze, storedHorizontal, rotation, meta, moovBeforeMdat = boxes.any { b -> b.type == "mdat" && b.offset > moov.offset }, moovOffset = moov.offset)
+                val grow = patched.size - moovBytes.size
 
                 Diag.step("Header patched: ${moovBytes.size} -> ${patched.size} bytes; copying")
                 val total = boxes.sumOf { b -> b.size }.coerceAtLeast(1)
@@ -71,6 +71,10 @@ object PaspWriter {
                 val buf = ByteBuffer.allocate(4 shl 20)
                 for (b in boxes) {
                     if (b === moov) { out.write(patched); done += b.size; continue }
+                    // Files written in pieces (fragments) can say where each piece's data is, counted from the start of the file.
+                    if (grow != 0 && b.offset > moov.offset && (b.type == "moof" || b.type == "mfra") && b.size < 64L * 1024 * 1024) {
+                        out.write(shiftFragment(readFully(ch, b.offset, b.size.toInt()), grow, moov.offset)); done += b.size; continue
+                    }
                     var pos = b.offset; val end = b.offset + b.size
                     while (pos < end) {
                         if (cancelled()) throw CancellationException("Export cancelled")
@@ -110,10 +114,11 @@ object PaspWriter {
 
     /* ---------------- moov patching ---------------- */
 
-    internal fun patchMoov(moov: ByteArray, squeeze: Float?, storedHorizontal: Boolean, rotation: Int?, meta: Meta?, moovBeforeMdat: Boolean): ByteArray {
+    internal fun patchMoov(moov: ByteArray, squeeze: Float?, storedHorizontal: Boolean, rotation: Int?, meta: Meta?, moovBeforeMdat: Boolean,
+                            moovOffset: Long = 0): ByteArray {
         val root = parse(moov, 0, moov.size, "").single()
         if (meta != null) patchMeta(root, meta)
-        if (squeeze == null) return finish(root, moov.size, moovBeforeMdat)
+        if (squeeze == null) return finish(root, moov.size, moovBeforeMdat, moovOffset)
         val (a, b) = ratio(squeeze)
         val (hs, vs) = if (storedHorizontal) a to b else b to a
         val pasp = ByteBuffer.allocate(8).putInt(hs).putInt(vs).array()
@@ -129,18 +134,21 @@ object PaspWriter {
                     if (existing != null) existing.raw = pasp else kids += Node("pasp", raw = pasp)
                 }
             }
-            if (isVideo && w > 0 && h > 0) trak.children!!.firstOrNull { it.type == "tkhd" }?.let { patchTkhd(it, w, h, hs, vs, rotation) }
+            if (isVideo && w > 0 && h > 0) {
+                trak.children!!.firstOrNull { it.type == "tkhd" }?.let { patchTkhd(it, w, h, hs, vs, rotation) }
+                trak.children!!.firstOrNull { it.type == "tapt" }?.let { patchTapt(it, w, h, hs, vs) }
+            }
         }
         require(visualFound > 0) { "No supported video track found to tag." }
-        return finish(root, moov.size, moovBeforeMdat)
+        return finish(root, moov.size, moovBeforeMdat, moovOffset)
     }
 
-    /** Serializes; if the header sits before the media data, every sample offset moves by the bytes it grew. */
-    private fun finish(root: Node, oldSize: Int, moovBeforeMdat: Boolean): ByteArray {
+    /** Serializes; the offsets of samples that sit after the header (at [moovOffset]) move by the bytes it grew. */
+    private fun finish(root: Node, oldSize: Int, moovBeforeMdat: Boolean, moovOffset: Long): ByteArray {
         val first = ByteArrayOutputStream(oldSize + 128).also { serialize(root, it) }.toByteArray()
         val grow = first.size - oldSize
         if (!moovBeforeMdat || grow == 0) return first
-        walk(root) { n, _ -> if (n.type == "stco" || n.type == "co64") shiftOffsets(n, grow) }
+        walk(root) { n, _ -> if (n.type == "stco" || n.type == "co64") shiftOffsets(n, grow, moovOffset) }
         return ByteArrayOutputStream(first.size).also { serialize(root, it) }.toByteArray()
     }
 
@@ -179,22 +187,53 @@ object PaspWriter {
         val b = ByteBuffer.wrap(raw)
         val m = if (raw[0].toInt() == 1) 52 else 40
         if (raw.size < m + 44) return
-        if (rotation != null) {
-            val one = 0x10000; val w30 = 0x40000000
+        val dw = w.toDouble() * (if (hs > vs) hs.toDouble() / vs else 1.0)
+        val dh = h.toDouble() * (if (vs > hs) vs.toDouble() / hs else 1.0)
+        // The matrix turns the picture around its corner and then moves it back into view, by its size as displayed.
+        val fw = fixed(dw); val fh = fixed(dh); val one = 0x10000
+        if (rotation == null) when (listOf(b.getInt(m), b.getInt(m + 4), b.getInt(m + 12), b.getInt(m + 16))) {
+            listOf(0, one, -one, 0) -> if (b.getInt(m + 24) != 0) b.putInt(m + 24, fh)
+            listOf(-one, 0, 0, -one) -> { if (b.getInt(m + 24) != 0) b.putInt(m + 24, fw); if (b.getInt(m + 28) != 0) b.putInt(m + 28, fh) }
+            listOf(0, -one, one, 0) -> if (b.getInt(m + 28) != 0) b.putInt(m + 28, fw)
+        } else {
+            val w30 = 0x40000000
             val (ma, mb, mc, md, tx, ty) = when (((rotation % 360) + 360) % 360) {
-                90 -> M6(0, one, -one, 0, h shl 16, 0)
-                180 -> M6(-one, 0, 0, -one, w shl 16, h shl 16)
-                270 -> M6(0, -one, one, 0, 0, w shl 16)
+                90 -> M6(0, one, -one, 0, fh, 0)
+                180 -> M6(-one, 0, 0, -one, fw, fh)
+                270 -> M6(0, -one, one, 0, 0, fw)
                 else -> M6(one, 0, 0, one, 0, 0)
             }
             b.putInt(m, ma); b.putInt(m + 4, mb); b.putInt(m + 8, 0)
             b.putInt(m + 12, mc); b.putInt(m + 16, md); b.putInt(m + 20, 0)
             b.putInt(m + 24, tx); b.putInt(m + 28, ty); b.putInt(m + 32, w30)
         }
-        val dw = w.toDouble() * (if (hs > vs) hs.toDouble() / vs else 1.0)
-        val dh = h.toDouble() * (if (vs > hs) vs.toDouble() / hs else 1.0)
-        b.putInt(m + 36, (dw * 65536).toLong().coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
-        b.putInt(m + 40, (dh * 65536).toLong().coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+        b.putInt(m + 36, fw); b.putInt(m + 40, fh)
+    }
+
+    private fun fixed(v: Double) = (v * 65536).toLong().coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+
+    /**
+     * QuickTime's own display sizes ('clef' and 'prof' inside 'tapt'), which QuickTime Player and Final Cut go by before
+     * anything else. Left alone, they kept showing the clip squeezed. 'enof' is the encoded size and stays.
+     */
+    private fun patchTapt(tapt: Node, w: Int, h: Int, hs: Int, vs: Int) {
+        val raw = tapt.raw ?: return
+        val b = ByteBuffer.wrap(raw)
+        val at = HashMap<String, Int>(); var p = 0
+        while (p + 8 <= raw.size) {
+            val size = b.getInt(p)
+            if (size < 8 || p + size > raw.size) break
+            if (size >= 20) at[String(raw, p + 4, 4, Charsets.ISO_8859_1)] = p + 12
+            p += size
+        }
+        // 'prof' is the whole picture as displayed so far; 'clef' can be a little smaller (a clean aperture) and keeps that proportion.
+        val whole = at["prof"] ?: at["clef"] ?: return
+        val oldW = b.getInt(whole).toDouble() / 65536; val oldH = b.getInt(whole + 4).toDouble() / 65536
+        if (oldW < 1 || oldH < 1) return
+        val kx = w * (if (hs > vs) hs.toDouble() / vs else 1.0) / oldW; val ky = h * (if (vs > hs) vs.toDouble() / hs else 1.0) / oldH
+        for (t in listOf("prof", "clef")) at[t]?.let { q ->
+            b.putInt(q, fixed(b.getInt(q).toDouble() / 65536 * kx)); b.putInt(q + 4, fixed(b.getInt(q + 4).toDouble() / 65536 * ky))
+        }
     }
     private data class M6(val a: Int, val b: Int, val c: Int, val d: Int, val tx: Int, val ty: Int)
 
@@ -202,14 +241,47 @@ object PaspWriter {
         f(n, parent); n.children?.toList()?.forEach { walk(it, n, f) }
     }
 
-    private fun shiftOffsets(n: Node, delta: Int) {
+    private fun shiftOffsets(n: Node, delta: Int, after: Long) {
         val b = ByteBuffer.wrap(n.raw!!)
         val count = b.getInt(4)
         if (n.type == "stco") for (i in 0 until count) {
-            val at = 8 + i * 4; val v = (b.getInt(at).toLong() and 0xFFFFFFFFL) + delta
+            val at = 8 + i * 4; val old = b.getInt(at).toLong() and 0xFFFFFFFFL
+            if (old < after) continue
+            val v = old + delta
             require(v <= 0xFFFFFFFFL) { "File too large for lossless mode; use Re-encode." }
             b.putInt(at, v.toInt())
-        } else for (i in 0 until count) { val at = 8 + i * 8; b.putLong(at, b.getLong(at) + delta) }
+        } else for (i in 0 until count) { val at = 8 + i * 8; val old = b.getLong(at); if (old >= after) b.putLong(at, old + delta) }
+    }
+
+    /** A 'moof' or 'mfra' box with its whole-file offsets (past [after]) moved by [delta]; anything it can't read stays as it is. */
+    internal fun shiftFragment(d: ByteArray, delta: Int, after: Long): ByteArray {
+        val b = ByteBuffer.wrap(d)
+        fun go(start: Int, end: Int) {
+            var p = start
+            while (p + 8 <= end) {
+                val size = b.getInt(p); val type = String(d, p + 4, 4, Charsets.ISO_8859_1)
+                if (size < 8 || p + size > end) return
+                when (type) {
+                    "moof", "traf", "mfra" -> go(p + 8, p + size)
+                    // Base data offset, when the flags say there is one.
+                    "tfhd" -> if (size >= 24 && b.getInt(p + 8) and 1 != 0) { val v = b.getLong(p + 16); if (v >= after) b.putLong(p + 16, v + delta) }
+                    // The seek table: where each fragment starts.
+                    "tfra" -> if (size >= 24) {
+                        val wide = d[p + 8].toInt() == 1; val lens = b.getInt(p + 16); val n = b.getInt(p + 20)
+                        val entry = (if (wide) 16 else 8) + (lens shr 4 and 3) + (lens shr 2 and 3) + (lens and 3) + 3
+                        for (i in 0 until n) {
+                            val at = p + 24 + i.toLong() * entry
+                            if (at + entry > p + size) break
+                            if (wide) { val v = b.getLong(at.toInt() + 8); if (v >= after) b.putLong(at.toInt() + 8, v + delta) }
+                            else { val v = b.getInt(at.toInt() + 4).toLong() and 0xFFFFFFFFL; if (v >= after) b.putInt(at.toInt() + 4, (v + delta).toInt()) }
+                        }
+                    }
+                }
+                p += size
+            }
+        }
+        go(0, d.size)
+        return d
     }
 
     private fun parse(d: ByteArray, start: Int, end: Int, parentType: String): MutableList<Node> {

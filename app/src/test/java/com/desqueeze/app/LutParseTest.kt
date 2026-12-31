@@ -1,5 +1,6 @@
 package com.desqueeze.app
 
+import kotlin.math.roundToInt
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -20,23 +21,43 @@ class LutParseTest {
         catch (e: IllegalArgumentException) { assertTrue("message: ${e.message}", e.message.orEmpty().contains(messagePart, ignoreCase = true)) }
     }
 
-    @Test fun defaultDomainIsZeroToOne() {
+    /** What the LUT makes of one colour, 0..1. */
+    private fun look(l: LutManager.CubeLut, r: Float, g: Float, b: Float): FloatArray {
+        val n = l.size
+        fun i(v: Float) = (v * (n - 1)).roundToInt()
+        val at = (i(r) + i(g) * n + i(b) * n * n) * 3
+        return l.data.copyOfRange(at, at + 3)
+    }
+
+    @Test fun withoutARangeTheTableIsUsedAsItIs() {
         val l = LutManager.parse(cube())
-        assertArrayEquals(floatArrayOf(0f, 0f, 0f), l.domainMin, 0f)
-        assertArrayEquals(floatArrayOf(1f, 1f, 1f), l.domainMax, 0f)
-    }
-
-    @Test fun inputRangeSetsEveryChannel() {
-        val l = LutManager.parse(cube("LUT_3D_INPUT_RANGE 0.0 4.0"))
-        assertArrayEquals(floatArrayOf(0f, 0f, 0f), l.domainMin, 0f)
-        assertArrayEquals(floatArrayOf(4f, 4f, 4f), l.domainMax, 0f)
-    }
-
-    @Test fun perChannelDomainIsKept() {
-        val l = LutManager.parse(cube("DOMAIN_MIN 0 0.1 0.2", "DOMAIN_MAX 1 2 3"))
-        assertArrayEquals(floatArrayOf(0f, 0.1f, 0.2f), l.domainMin, 1e-6f)
-        assertArrayEquals(floatArrayOf(1f, 2f, 3f), l.domainMax, 1e-6f)
         assertEquals(2, l.size)
+        assertArrayEquals(floatArrayOf(1f, 0f, 1f), look(l, 1f, 0f, 1f), 0f)
+    }
+
+    /** Entries laid over inputs 0..4: input 1 is a quarter of the way in, so an identity table gives 0.25 there, not 1. */
+    @Test fun theRangeMovesInputsNotOutputs() {
+        val l = LutManager.parse(cube("LUT_3D_INPUT_RANGE 0.0 4.0"))
+        assertArrayEquals(floatArrayOf(0.25f, 0.125f, 0f), look(l, 1f, 0.5f, 0f), 1e-5f)
+    }
+
+    @Test fun eachChannelHasItsOwnRange() {
+        val l = LutManager.parse(cube("DOMAIN_MIN 0 0.5 0", "DOMAIN_MAX 1 1.5 2"))
+        assertArrayEquals(floatArrayOf(0.5f, 0f, 0.25f), look(l, 0.5f, 0.5f, 0.5f), 1e-5f)
+        assertArrayEquals(floatArrayOf(1f, 0.5f, 0.5f), look(l, 1f, 1f, 1f), 1e-5f)
+        // Below the range: the table's edge.
+        assertArrayEquals(floatArrayOf(0f, 0f, 0f), look(l, 0f, 0f, 0f), 1e-5f)
+    }
+
+    /** A file written in 10-bit code values means the same picture as one written 0..1. */
+    @Test fun codeValueFilesAreScaled() {
+        val rows = (0 until 8).joinToString("\n") { i -> "${(i and 1) * 1023} ${(i shr 1 and 1) * 1023} ${(i shr 2 and 1) * 1023}" }
+        val l = LutManager.parse("LUT_3D_SIZE 2\nDOMAIN_MIN 0 0 0\nDOMAIN_MAX 1023 1023 1023\n$rows")
+        assertArrayEquals(floatArrayOf(1f, 0f, 1f), look(l, 1f, 0f, 1f), 1e-5f)
+    }
+
+    @Test fun aByteOrderMarkIsSkipped() {
+        assertEquals(2, LutManager.parse("\uFEFFLUT_3D_SIZE 2\n" + cube().substringAfter("LUT_3D_SIZE 2\n")).size)
     }
 
     @Test fun emptyOrInvertedDomainIsRejected() {

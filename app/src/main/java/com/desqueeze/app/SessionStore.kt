@@ -239,6 +239,7 @@ object SessionStore {
             st.photos = (photos + st.photos).distinctBy { it.uri.toString() }
             val keys = photos.map { it.uri.toString() }.toSet()
             st.photoLooks.putAll(j.readMap("photoLooks", keys) { o, k -> o.optJSONObject(k)?.toPhotoLook()?.forLuts(luts) })
+            photos.forEach { st.photoLooks.putIfAbsent(it.uri.toString(), st.photoDefault) }
             enumOf<PhotoFormat>(j.optString("photoFormat"))?.let { st.photoFormat = it }
             val sel = j.optString("photoSel").takeIf { it.isNotEmpty() }
             st.photoSel = st.photos.indexOfFirst { it.uri.toString() == sel }.coerceAtLeast(0)

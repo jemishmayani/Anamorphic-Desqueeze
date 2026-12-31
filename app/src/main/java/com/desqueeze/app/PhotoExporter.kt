@@ -127,7 +127,7 @@ class PhotoExporter(private val ctx: Context, private val settings: Settings, pr
             val cw = (src.width * k).roundToInt().coerceAtLeast(1); val ch = (src.height * k).roundToInt().coerceAtLeast(1)
             val cropped = if (cw == src.width && ch == src.height) src
                 else Bitmap.createBitmap(src, (src.width - cw) / 2, (src.height - ch) / 2, cw, ch)
-            val scaled = Bitmap.createScaledBitmap(cropped, outW, outH, true)
+            val scaled = PhotoStretch.scale(cropped, outW, outH)
             if (cropped !== src && cropped !== scaled) cropped.recycle()
             if (recycleSrc && src !== scaled) src.recycle()
             val out = if (scaled.isMutable && scaled.config == Bitmap.Config.ARGB_8888) scaled else {
@@ -258,7 +258,7 @@ class PhotoExporter(private val ctx: Context, private val settings: Settings, pr
         val dev = developBitmap(dng)
         val base = dev.bitmap
         val pw = (base.width * dev.scaleX).roundToInt().coerceAtLeast(1); val ph = (base.height * dev.scaleY).roundToInt().coerceAtLeast(1)
-        val pic = if (pw != base.width || ph != base.height) Bitmap.createScaledBitmap(base, pw, ph, true).also { if (it !== base) base.recycle() } else base
+        val pic = if (pw != base.width || ph != base.height) PhotoStretch.scale(base, pw, ph).also { if (it !== base) base.recycle() } else base
         val jpeg = try { java.io.ByteArrayOutputStream().also { pic.compress(Bitmap.CompressFormat.JPEG, 90, it) }.toByteArray() } finally { pic.recycle() }
         DngTagger.setPreview(dng, jpeg, pw, ph)
         return "Gallery preview: $pw×$ph, developed from the RAW and de-squeezed" + (if (dev.halfSize) " (half the sensor's resolution, to fit in memory)." else ".")

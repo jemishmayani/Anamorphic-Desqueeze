@@ -252,6 +252,7 @@ object FootageAnalyzer {
             else -> f.copy(codec = e.type.uppercase())
         }
         if (e.pe - e.ps < 78) return f
+        var inStream: StreamColour? = null
         for (c in boxes(d, e.ps + 78, e.pe)) {
             try {
                 when (c.type) {
@@ -259,6 +260,7 @@ object FootageAnalyzer {
                         val prof = d[c.ps + 1].toInt() and 0x1F
                         f = f.copy(bitDepth = (d[c.ps + 17].toInt() and 7) + 8, chroma = chroma(d[c.ps + 16].toInt() and 3),
                             profile = when (prof) { 1 -> "Main"; 2 -> "Main 10"; 3 -> "Main Still"; 4 -> "Range Extensions"; else -> null })
+                        inStream = SpsColour.fromHvcC(d, c.ps, c.pe)
                     }
                     "avcC" -> {
                         val prof = d[c.ps + 1].toInt() and 0xFF
@@ -273,6 +275,7 @@ object FootageAnalyzer {
                         }
                         f = f.copy(bitDepth = bd, chroma = chroma(cf), profile = when (prof) {
                             66 -> "Baseline"; 77 -> "Main"; 100 -> "High"; 110 -> "High 10"; 122 -> "High 4:2:2"; 244 -> "High 4:4:4"; else -> null })
+                        inStream = SpsColour.fromAvcC(d, c.ps, c.pe)
                     }
                     "av1C" -> {
                         val b = d[c.ps + 2].toInt()
@@ -302,6 +305,11 @@ object FootageAnalyzer {
                     "mdcv", "clli", "SmDm", "CoLL" -> f = f.copy(masteringInfo = true)
                 }
             } catch (_: IndexOutOfBoundsException) { /* truncated box: ignore */ }
+        }
+        // The file's own label wins; the labels inside the stream fill in what it leaves out.
+        inStream?.let { s ->
+            f = f.copy(primaries = f.primaries?.takeIf { it != 2 } ?: s.primaries, transfer = f.transfer?.takeIf { it != 2 } ?: s.transfer,
+                matrix = f.matrix?.takeIf { it != 2 } ?: s.matrix, fullRange = f.fullRange ?: s.fullRange)
         }
         return f
     }

@@ -223,13 +223,15 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
         }
         // PCM sound goes through the app's own converter; if that fails, Media3's gets a try before giving up.
         var ownSound = withContext(Dispatchers.IO) { PcmToAac.probe(ctx, job.video.uri) != null }
+        // Our own stretch step; if this phone's graphics can't run it, the same size gets Media3's before anything smaller is tried.
+        var sharp = true
         val queue = ArrayDeque(attempts.withIndex().toList())
         while (queue.isNotEmpty()) {
             val (i, a) = queue.first()
             try {
                 maxP.set(0)
                 Diag.step("Attempt ${i + 1}: ${a.mime} ${a.w}x${a.h}")
-                val done = runOnce(job, a, onProgress, tagged, ownSound)
+                val done = runOnce(job, a, onProgress, tagged, ownSound, sharp)
                 Speed.recordEncode(ctx, pixels(a), done.encodeSecs)
                 return ExportResult(done.name, a.w, a.h,
                     listOfNotNull(if (tagged) taggedNote(job, a) else null, tenBitNote, a.note, done.soundNote, unheard(job), if (i > 0) "First choice failed (${lastError?.code}); retried automatically." else null)
@@ -239,6 +241,7 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
                 lastError = e
                 if (midRun(e)) throw Interrupted(e)
                 if (ownSound && e.soundFailed) { ownSound = false; onProgress(0); continue }
+                if (sharp && e.pictureFailed) { sharp = false; onProgress(0); continue }
                 if (!e.retriable) throw e
                 queue.removeFirst()
                 onProgress(0)
@@ -267,7 +270,7 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
             val half = if (trimmed != null) 50 else 0
             // An untrimmed copy keeps the file's own metadata; a trimmed one is rebuilt, so date and location are written back.
             val meta = sourceMeta(job, cfg)
-            saveStream(cfg, if (trimmed != null) name.replace(".$ext", ".mp4") else name,
+            saveStream(cfg, if (trimmed != null) name.removeSuffix(".$ext") + ".mp4" else name,
                 if (trimmed == null && ext == "mov") "video/quicktime" else "video/mp4", meta?.takenMs) { out ->
                 PaspWriter.write(ctx, src, out, job.squeeze, g.storedHorizontal,
                     if (g.extraRotation != 0) g.rotation else null, if (trimmed != null) meta?.header else null, cancelled) { p -> onProgress(half + p * (100 - half) / 100) }
@@ -346,26 +349,34 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
         } finally { tmp.delete() }
     }
 
-    private suspend fun runOnce(job: ExportJob, a: Attempt, onProgress: (Int) -> Unit, tagged: Boolean, ownSound: Boolean): Done {
+    private suspend fun runOnce(job: ExportJob, a: Attempt, onProgress: (Int) -> Unit, tagged: Boolean, ownSound: Boolean, sharp: Boolean): Done {
         val cfg = cfgOf(job)
         val effects = mutableListOf<Effect>()
+        val g = job.geo
+        // The de-squeezed size: the output itself, or for a format one that still covers the target.
+        val k = if (job.format == OutFormat.ORIGINAL) 1f else maxOf(a.w.toFloat() / g.outW, a.h.toFloat() / g.outH).coerceAtMost(1f)
+        val pw = if (job.format == OutFormat.ORIGINAL) a.w else even(g.outW * k); val ph = if (job.format == OutFormat.ORIGINAL) a.h else even(g.outH * k)
+        val hdr = job.video.isHdr && cfg.keepHdr; val pq = job.video.footage.transfer == 16
+        // LUT at its strength and the colour controls, as one cube (the same one the preview shows).
+        val look = lookCube(job)
+        // Our own step stretches sharper than Media3's (and can put a look on HDR). Not for a picture that keeps its size, or
+        // for shrinking a lot, where the plain one does as well.
+        val keep = 1f - 2f * job.crop.coerceIn(0f, 0.4f)
+        val ownStep = sharp && (pw > g.dispW * keep * 1.001f || ph > g.dispH * keep * 1.001f) && pw * 2 >= g.dispW * keep && ph * 2 >= g.dispH * keep
         // Edge crop first (same fraction from every edge, so the shape is kept); the sizes below scale it back up.
-        if (job.crop > 0f) { val c = (job.crop * 2f).coerceAtMost(0.8f); effects += Crop(-1f + c, 1f - c, -1f + c, 1f - c) }
+        if (job.crop > 0f && !ownStep) { val c = (job.crop * 2f).coerceAtMost(0.8f); effects += Crop(-1f + c, 1f - c, -1f + c, 1f - c) }
         val extra = job.geo.extraRotation
         // Media3 rotates counter-clockwise; metadata rotation is clockwise.
         if (extra != 0) effects += ScaleAndRotateTransformation.Builder().setRotationDegrees((360 - extra).toFloat()).build()
-        val g = job.geo
-        if (job.format == OutFormat.ORIGINAL) {
-            effects += Presentation.createForWidthAndHeight(a.w, a.h, Presentation.LAYOUT_STRETCH_TO_FIT)
-        } else {
-            // 1) de-squeeze at a size that still covers the target, 2) fit (bars) or fill (crop) into the frame.
-            val k = maxOf(a.w.toFloat() / g.outW, a.h.toFloat() / g.outH).coerceAtMost(1f)
-            effects += Presentation.createForWidthAndHeight(even(g.outW * k), even(g.outH * k), Presentation.LAYOUT_STRETCH_TO_FIT)
-            effects += Presentation.createForWidthAndHeight(a.w, a.h,
-                if (job.fill) Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP else Presentation.LAYOUT_SCALE_TO_FIT)
+        effects += if (ownStep) PictureEffect(if (hdr) look else null, pq, pw, ph, job.crop)
+                   else Presentation.createForWidthAndHeight(pw, ph, Presentation.LAYOUT_STRETCH_TO_FIT)
+        // A format: then fit (bars) or fill (crop) into its frame.
+        if (job.format != OutFormat.ORIGINAL) effects += Presentation.createForWidthAndHeight(a.w, a.h,
+            if (job.fill) Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP else Presentation.LAYOUT_SCALE_TO_FIT)
+        // Media3's own LUT effect can't work on a picture that stays HDR.
+        if (look != null) {
+            if (!hdr) effects += SingleColorLut.createFromCube(look.toArgbCube(1f)) else if (!ownStep) effects += PictureEffect(look, pq)
         }
-        // LUT at its strength and the colour controls, as one cube (the same one the preview shows).
-        lookCube(job)?.let { effects += SingleColorLut.createFromCube(it.toArgbCube(1f)) }
 
         // Never more than the encoder says it can do (some refuse to start otherwise).
         val bitrate = bitrateFor(a.w, a.h, job.video.fps, a.mime, cfg.quality)
@@ -475,6 +486,7 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
         val code: String = e.errorCodeName
         /** The PCM converter gave up, not the picture or the storage. */
         val soundFailed = generateSequence<Throwable>(e) { it.cause }.take(8).any { it is PcmMuxer.SoundFailed }
+        val pictureFailed = e.errorCode == ExportException.ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED
         val retriable = e.errorCode in setOf(
             ExportException.ERROR_CODE_ENCODER_INIT_FAILED, ExportException.ERROR_CODE_ENCODING_FAILED,
             ExportException.ERROR_CODE_ENCODING_FORMAT_UNSUPPORTED, ExportException.ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED,

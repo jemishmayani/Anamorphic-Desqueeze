@@ -62,7 +62,7 @@ jobs:
             sh tools/export-check/push_clips.sh clips
             sh tools/feature-check/push_features.sh features
             adb logcat -G 16M
-            for c in AppLaunchTest ScreenshotTest ExportTest FeatureTest FlowTest; do echo "== $c" | tee -a out/instrument.txt; timeout 2400 adb shell am instrument -w -e class com.desqueeze.app.$c com.desqueeze.app.test/androidx.test.runner.AndroidJUnitRunner | tee -a out/instrument.txt; done
+            for c in AppLaunchTest PictureEffectTest ScreenshotTest ExportTest FeatureTest FlowTest; do echo "== $c" | tee -a out/instrument.txt; timeout 2400 adb shell am instrument -w -e class com.desqueeze.app.$c com.desqueeze.app.test/androidx.test.runner.AndroidJUnitRunner | tee -a out/instrument.txt; done
             adb exec-out run-as com.desqueeze.app tar c files/shots > out/shots.tar || true
             adb exec-out run-as com.desqueeze.app tar c files/exports > out/exports.tar || true
             adb exec-out run-as com.desqueeze.app tar c files/feature-out > features-out.tar || true

@@ -64,12 +64,13 @@ object RawDeveloper {
         val scale = raw.num(50718) ?: main.num(50718)
         val sx = scale?.getOrNull(0) ?: 1.0; val sy = scale?.getOrNull(1) ?: 1.0
 
-        // CFA layout (colour index 0 = R, 1 = G, 2 = B), relative to the image origin.
+        // CFA layout (colour index 0 = R, 1 = G, 2 = B), relative to the active area's top left (DNG spec): counted from the
+        // image's own corner, a sensor with an odd border came out with its colours swapped.
         val dim = (raw.num(33421) ?: doubleArrayOf(2.0, 2.0)).map { it.toInt() }
         val pat = (raw.num(33422) ?: throw Unsupported("No CFA pattern")).map { it.toInt() }
         val pr = dim[0]; val pc = dim[1]
         if (pr != 2 || pc != 2 || pat.size < 4 || pat.any { it !in 0..2 }) throw Unsupported("Only 2×2 RGB Bayer RAW is supported")
-        fun cfa(y: Int, x: Int) = pat[(y % 2) * 2 + (x % 2)]
+        fun cfa(y: Int, x: Int) = pat[((y - aTop) and 1) * 2 + ((x - aLeft) and 1)]
 
         // Colour: white balance multipliers and camera → sRGB.
         val neutral = main.num(50728) ?: raw.num(50728) ?: doubleArrayOf(1.0, 1.0, 1.0)

@@ -106,9 +106,8 @@ class LutManager(private val ctx: Context) {
     }
 
     private fun writeBin(f: File, l: CubeLut) {
-        val b = java.nio.ByteBuffer.allocate(4 * (2 + 6 + l.data.size)).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-        b.putInt(0x4C555431); b.putInt(l.size)   // "LUT1"
-        l.domainMin.forEach { b.putFloat(it) }; l.domainMax.forEach { b.putFloat(it) }
+        val b = java.nio.ByteBuffer.allocate(4 * (2 + l.data.size)).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        b.putInt(BIN_MAGIC); b.putInt(l.size)
         b.asFloatBuffer().put(l.data); b.position(b.capacity()); b.flip()
         // A temp name of its own: the tile warm-up and the preview can write the same LUT's copy at the same time,
         // and sharing one temp file could interleave them into a corrupt copy.
@@ -121,16 +120,16 @@ class LutManager(private val ctx: Context) {
 
     private fun readBin(f: File): CubeLut? = java.io.RandomAccessFile(f, "r").channel.use { ch ->
         val m = ch.map(java.nio.channels.FileChannel.MapMode.READ_ONLY, 0, ch.size()).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-        if (m.getInt() != 0x4C555431) return@use null
+        if (m.getInt() != BIN_MAGIC) return@use null   // also copies made before the input range was applied: re-parsed
         val n = m.getInt(); if (n !in 2..65) return@use null
-        val min = FloatArray(3) { m.getFloat() }; val max = FloatArray(3) { m.getFloat() }
         val data = FloatArray(n * n * n * 3)
         if (m.remaining() != data.size * 4) return@use null   // truncated or padded: not ours, re-parse the .cube
         m.asFloatBuffer().get(data)
-        CubeLut(n, data, min, max)
+        CubeLut(n, data)
     }
 
-    class CubeLut(val size: Int, val data: FloatArray, val domainMin: FloatArray, val domainMax: FloatArray) {
+    /** A 3D LUT over inputs 0..1 (red fastest). A file's own input range is already worked in, see [parse]. */
+    class CubeLut(val size: Int, val data: FloatArray) {
         /** The same LUT sampled at [n] points per axis (trilinear). */
         fun resample(n: Int): CubeLut {
             val s = size; val sm = s - 1; val out = FloatArray(n * n * n * 3)
@@ -148,16 +147,13 @@ class LutManager(private val ctx: Context) {
                     out[o++] = (c00 * (1 - dg) + c10 * dg) * (1 - db) + (c01 * (1 - dg) + c11 * dg) * db
                 }
             }
-            return CubeLut(n, out, domainMin.copyOf(), domainMax.copyOf())
+            return CubeLut(n, out)
         }
 
         /** Applies the LUT on the CPU (trilinear) to ARGB pixels, blended by [strength]. For still-frame compare. */
         fun applyTo(px: IntArray, strength: Float): IntArray {
             val n = size; val nm = n - 1; val s = strength.coerceIn(0f, 1f); val out = IntArray(px.size)
-            fun at(r: Int, g: Int, b: Int, c: Int): Float {
-                val v = data[(r + g * n + b * n * n) * 3 + c]
-                return (v - domainMin[c]) / (domainMax[c] - domainMin[c])
-            }
+            fun at(r: Int, g: Int, b: Int, c: Int) = data[(r + g * n + b * n * n) * 3 + c]
             for (i in px.indices) {
                 val p = px[i]
                 val rf = (p shr 16 and 255) / 255f * nm; val gf = (p shr 8 and 255) / 255f * nm; val bf = (p and 255) / 255f * nm
@@ -189,8 +185,7 @@ class LutManager(private val ctx: Context) {
                 val i = (r + g * n + b * n * n) * 3 // .cube: red varies fastest
                 fun ch(c: Int, idx: Int): Int {
                     val ident = idx / (n - 1f)
-                    val v = (data[i + c] - domainMin[c]) / (domainMax[c] - domainMin[c])
-                    return ((ident + (v - ident) * s).coerceIn(0f, 1f) * 255f + 0.5f).toInt()
+                    return ((ident + (data[i + c] - ident) * s).coerceIn(0f, 1f) * 255f + 0.5f).toInt()
                 }
                 (0xFF shl 24) or (ch(0, r) shl 16) or (ch(1, g) shl 8) or ch(2, b)
             } } }
@@ -199,6 +194,7 @@ class LutManager(private val ctx: Context) {
 
     companion object {
         const val MINI = 17
+        private const val BIN_MAGIC = 0x4C555432   // "LUT2"
 
         /** A number from the file; NaN or infinity (e.g. "1e999") is rejected rather than poisoning the picture. */
         private fun finite(s: String): Float = s.toFloat().also { if (!it.isFinite()) throw notFinite() }
@@ -208,7 +204,7 @@ class LutManager(private val ctx: Context) {
             // Hand-rolled scan (no regex, no boxed floats): a 65-point LUT has ~275,000 lines.
             var size = 0; val min = floatArrayOf(0f, 0f, 0f); val max = floatArrayOf(1f, 1f, 1f)
             var data = FloatArray(3 * 4096); var count = 0
-            val len = text.length; var i = 0
+            val len = text.length; var i = if (text.startsWith('\uFEFF')) 1 else 0   // some editors put a byte order mark first
             val tok = IntArray(8)   // start/end of up to 4 tokens
             while (i < len) {
                 var e = text.indexOf('\n', i); if (e < 0) e = len
@@ -250,7 +246,35 @@ class LutManager(private val ctx: Context) {
                 "Invalid input range: the maximum (${max[k]}) must be above the minimum (${min[k]}) for ${"RGB"[k]}."
             }
             require(vals.size == size * size * size * 3) { "LUT has ${vals.size / 3} entries, expected ${size * size * size}." }
-            return CubeLut(size, vals, min, max)
+            return overUnitRange(CubeLut(size, vals), min, max)
+        }
+
+        /**
+         * [l] is defined for inputs [min]..[max]; the picture runs 0..1. Returns the LUT over 0..1, so nothing after this
+         * has to know about the range. The range says where the inputs sit, never how the outputs are scaled.
+         * Inputs outside the range get the LUT's edge value.
+         */
+        private fun overUnitRange(l: CubeLut, min: FloatArray, max: FloatArray): CubeLut {
+            if (min.all { it == 0f } && max.all { it == 1f }) return l
+            // Written in code values (0..255, 0..1023...) rather than 0..1: that range is the whole picture.
+            if (min.all { it == 0f } && max.all { it >= 100f }) {
+                if (l.data.max() > 2f) for (i in l.data.indices) l.data[i] /= max[i % 3]
+                return l
+            }
+            val s = l.size; val n = maxOf(s, 33); val out = FloatArray(n * n * n * 3)
+            fun at(r: Int, g: Int, b: Int, c: Int) = l.data[(r + g * s + b * s * s) * 3 + c]
+            fun pos(i: Int, c: Int) = ((i / (n - 1f) - min[c]) / (max[c] - min[c])).coerceIn(0f, 1f) * (s - 1)
+            var o = 0
+            for (bi in 0 until n) for (gi in 0 until n) for (ri in 0 until n) {
+                val rf = pos(ri, 0); val gf = pos(gi, 1); val bf = pos(bi, 2)
+                val r0 = rf.toInt().coerceAtMost(s - 2); val g0 = gf.toInt().coerceAtMost(s - 2); val b0 = bf.toInt().coerceAtMost(s - 2)
+                val dr = rf - r0; val dg = gf - g0; val db = bf - b0
+                for (c in 0..2) {
+                    fun row(g: Int, b: Int) = at(r0, g, b, c) * (1 - dr) + at(r0 + 1, g, b, c) * dr
+                    out[o++] = (row(g0, b0) * (1 - dg) + row(g0 + 1, b0) * dg) * (1 - db) + (row(g0, b0 + 1) * (1 - dg) + row(g0 + 1, b0 + 1) * dg) * db
+                }
+            }
+            return CubeLut(n, out)
         }
     }
 }
