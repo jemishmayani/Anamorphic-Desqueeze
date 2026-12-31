@@ -15,6 +15,9 @@ All notable changes to Anamorphic De-Squeeze. Newest first.
 - **"Change clips" with a file that can't be read keeps your batch** instead of emptying it. The same clip shared twice is added once.
 - **Re-encoding a format the phone can't read (ProRes on most phones) no longer ends in a file with sound and no picture** that was called done. The app says so and points to Lossless, which works.
 - **Exports scaled down to fit the phone's encoder keep their shape.** They were rounded to steps of 16 pixels, which made them slightly too wide or narrow: up to about 1% on large clips, more on small ones.
+- **Re-encoded clips keep every frame on Android 10.** Up to four frames just after the first were missing; on every Android version the finished file is now counted against the clip before it's saved.
+- **Cancel can't crash the app any more** when it's tapped before the export has written anything (seen on Android 10).
+- **A paused preview no longer stays black** until you press Play.
 - **Portrait RAW photos are saved upright and stretched the right way** when they go through JPEG or PNG on phones that ignore a RAW file's own orientation.
 - **A full phone is called a full phone.** The export stopped with "Muxer error"; now it says the storage is full, and stops instead of trying smaller sizes.
 - **Clips with sound the phone has no decoder for (AC-3, for one) export with the picture and a note,** instead of failing with "can't decode this video".

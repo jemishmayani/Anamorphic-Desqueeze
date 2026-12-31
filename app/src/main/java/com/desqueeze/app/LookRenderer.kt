@@ -53,7 +53,8 @@ class LookRenderer(
     private var st: SurfaceTexture? = null
     var input: Surface? = null; private set
     private val stMatrix = FloatArray(16)
-    private var hasFrame = false
+    /** Whether the player has delivered a picture yet (written on the GL thread). */
+    @Volatile var hasFrame = false; private set
     /** Set on the main thread, read on the GL thread: after it, nothing is drawn. */
     @Volatile private var released = false
 
@@ -186,6 +187,9 @@ class LookRenderer(
             } catch (e: Throwable) { fail(e) }
         }
     }
+
+    /** Draws the current picture once more. */
+    fun redraw() { gl.post { if (!released && prog != 0) runCatching { draw() } } }
 
     fun resize(w: Int, h: Int) { gl.post { outW = w; outH = h; if (!released) draw() } }
 

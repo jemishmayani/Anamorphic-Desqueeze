@@ -156,6 +156,16 @@ class FlowTest {
         }
     }
 
+    @Test fun cancelRightAfterTheStartIsSafe() {
+        // Before anything has been written, Android's muxer can't be stopped the usual way.
+        load("sparse", "base")
+        for (wait in listOf(0L, 60L, 150L, 300L, 600L, 1000L)) {
+            export(); Thread.sleep(wait); main { ExportController.cancel(st) }
+            until("the export to stop after Cancel", 8_000) { !st.busy }; assertEquals(emptyList<String>(), temps())
+        }
+        export(); done(); assertEquals(2, st.exportDone!!.ok)
+    }
+
     @Test fun oneBadClipDoesNotStopTheBatch() {
         load("base", "prores", "tiny"); export(); done()
         assertEquals(2, st.exportDone!!.ok); assertEquals(1, st.exportDone!!.failed)

@@ -10,6 +10,7 @@ import androidx.annotation.OptIn
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.Clock
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.Crop
 import androidx.media3.effect.Presentation
@@ -247,13 +248,16 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
         var sharp = true
         // Sound the phone can't decode, and HDR its graphics can't read, end in a note instead of a failed export.
         var silent = false; var sdrByDecoder = false
+        // One frame at a time from the decoder. Android 10's decoders dropped frames near the start of every export when more
+        // were on their way; newer ones are only slowed down like this if their export comes out short.
+        var oneByOne = android.os.Build.VERSION.SDK_INT < 31
         val queue = ArrayDeque(attempts.withIndex().toList())
         while (queue.isNotEmpty()) {
             val (i, a) = queue.first()
             try {
                 maxP.set(0)
                 Diag.step("Attempt ${i + 1}: ${a.mime} ${a.w}x${a.h}")
-                val done = runOnce(job, a, onProgress, tagged, ownSound, sharp, silent, sdrByDecoder)
+                val done = runOnce(job, a, onProgress, tagged, ownSound, sharp, silent, sdrByDecoder, oneByOne)
                 Speed.recordEncode(ctx, pixels(a), done.encodeSecs)
                 return ExportResult(done.name, a.w, a.h,
                     listOfNotNull(if (tagged) taggedNote(job, a) else null, tenBitNote, a.note, done.soundNote,
@@ -261,6 +265,9 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
                         if (sdrByDecoder) "This phone's graphics can't work on HDR video, so this was saved as normal video (SDR). Lossless keeps the HDR." else null,
                         unheard(job), if (i > 0) "First choice failed (${lastError?.code}); retried automatically." else null)
                         .joinToString(" ").ifEmpty { null })
+            } catch (e: FramesLost) {
+                Diag.step("${e.count} frames missing from the export; once more, one frame at a time")
+                oneByOne = true; onProgress(0)
             } catch (e: ExportFailure) {
                 Diag.step("Attempt ${i + 1} failed at ${maxP.get()}%: ${e.message?.replace("\n", " ")}")
                 lastError = e
@@ -381,7 +388,7 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
     }
 
     private suspend fun runOnce(job: ExportJob, a: Attempt, onProgress: (Int) -> Unit, tagged: Boolean, ownSound: Boolean, sharp: Boolean,
-                                silent: Boolean, sdrByDecoder: Boolean): Done {
+                                silent: Boolean, sdrByDecoder: Boolean, oneByOne: Boolean): Done {
         val cfg = cfgOf(job)
         val effects = mutableListOf<Effect>()
         val g = job.geo
@@ -443,6 +450,7 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
                     val t = Transformer.Builder(ctx)
                         .setVideoMimeType(a.mime)
                         .setEncoderFactory(encoderFactory)
+                        .apply { if (oneByOne) setAssetLoaderFactory(DefaultAssetLoaderFactory(ctx, OneFrameDecoders(DefaultDecoderFactory.Builder(ctx).build()), Clock.DEFAULT, null)) }
                         // Android's own muxer, as before. Media3's newer default would copy PCM sound into the MP4 as it is,
                         // and most phones and apps can't play that; with this one it's converted to AAC.
                         .setMuxerFactory(if (!ownSound) muxers else PcmMuxer.Factory(ctx, job.video.uri, (job.trim?.first ?: 0L) * 1000,
@@ -463,7 +471,8 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
                         if (t.getProgress(holder) == Transformer.PROGRESS_STATE_AVAILABLE) onProgress(holder.progress)
                         main.postDelayed(poll, 300)
                     }
-                    cont.invokeOnCancellation { main.post { t.cancel(); main.removeCallbacks(poll); tmp.delete() } }
+                    // Cancelled before anything was written, Android's muxer refuses to stop, and Media3 passes that on as a crash.
+                    cont.invokeOnCancellation { main.post { runCatching { t.cancel() }.onFailure { Diag.step("Cancel: ${it.message}") }; main.removeCallbacks(poll); tmp.delete() } }
                     Diag.step("Transformer start: ${bitrate / 1_000_000} Mbps, hdr=$isHdr")
                     t.start(composition, tmp.absolutePath)
                     main.post(poll)
@@ -471,12 +480,51 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
             }
             val secs = (System.nanoTime() - t0) / 1e9
             onProgress(100)
+            val lost = withContext(Dispatchers.IO) { framesLost(job, tmp) }
+            if (lost > 1) { if (!oneByOne) throw FramesLost(lost) else Diag.step("$lost fewer frames than the clip's header lists") }
             Diag.step("Encoded; saving to gallery")
             val cancelled = cancelFlag()
             val name = withContext(Dispatchers.IO) { saveOutput(tmp, job, tagged, cancelled) }
             Diag.step("Saved")
             return Done(name, secs, soundNote)
         } finally { tmp.delete() }
+    }
+
+    private class FramesLost(val count: Int) : Exception("$count frames missing")
+
+    /** How many frames [out] has fewer than the clip, or than the first seconds of the trimmed part. */
+    private fun framesLost(job: ExportJob, out: File): Int = runCatching {
+        fun listed(set: (android.media.MediaMetadataRetriever) -> Unit): Int { val m = android.media.MediaMetadataRetriever()
+            return try { set(m); m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)?.toIntOrNull() ?: 0 } finally { m.release() } }
+        val trim = job.trim
+        if (trim == null) {
+            val a = listed { it.setDataSource(ctx, job.video.uri) }; val b = listed { it.setDataSource(out.absolutePath) }
+            if (a > 0 && b > 0) return@runCatching a - b
+        }
+        val from = (trim?.first ?: 0L) * 1000; val to = minOf(from + 2_000_000, trim?.second?.times(1000) ?: Long.MAX_VALUE)
+        framesBetween(job.video.uri, from, to) - framesBetween(android.net.Uri.fromFile(out), 0, to - from)
+    }.getOrDefault(0)
+
+    private fun framesBetween(uri: android.net.Uri, from: Long, to: Long): Int {
+        val ex = android.media.MediaExtractor()
+        try {
+            ex.setDataSource(ctx, uri, null)
+            val t = (0 until ex.trackCount).firstOrNull { ex.getTrackFormat(it).getString(android.media.MediaFormat.KEY_MIME)?.startsWith("video/") == true } ?: return 0
+            ex.selectTrack(t); ex.seekTo(from, android.media.MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            var n = 0
+            // Frames are stored in decoding order: the last ones before [to] can come a little after the first one past it.
+            while (ex.sampleTime in 0..(to + 400_000)) { if (ex.sampleTime in from until to) n++; if (!ex.advance()) break }
+            return n
+        } finally { ex.release() }
+    }
+
+    /** Media3's decoders, asked for one frame at a time (see oneByOne in [export]). */
+    private class OneFrameDecoders(private val real: androidx.media3.transformer.Codec.DecoderFactory) : androidx.media3.transformer.Codec.DecoderFactory by real {
+        override fun createForVideoDecoding(format: androidx.media3.common.Format, outputSurface: android.view.Surface, requestSdrToneMapping: Boolean,
+                                            logSessionId: android.media.metrics.LogSessionId?): androidx.media3.transformer.Codec {
+            val c = real.createForVideoDecoding(format, outputSurface, requestSdrToneMapping, logSessionId)
+            return object : androidx.media3.transformer.Codec by c { override fun getMaxPendingFrameCount() = 1 }
+        }
     }
 
     /** 10-bit pipeline (see [TenBitPipeline]) into [tmp]. Saving is left to the caller, so only pipeline failures fall back to 8-bit. */

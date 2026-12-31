@@ -229,6 +229,18 @@ fun PreviewPlayer(
     }
 
     var texture by remember { mutableStateOf<android.view.TextureView?>(null) }
+    // While it plays, the next picture is always a moment away. Paused, there is only one, and it can get lost while the screen
+    // is being set up: the preview then stayed black until Play. So a paused preview asks for its picture again until it's there.
+    LaunchedEffect(player, texture, glPath, ready) {
+        if (!glPath || !ready || texture == null) return@LaunchedEffect
+        repeat(5) {
+            delay(600)
+            if (player.playWhenReady) return@LaunchedEffect
+            val r = gfx.renderer ?: return@repeat
+            if (r.hasFrame) { r.redraw(); return@LaunchedEffect }
+            player.seekTo(player.currentPosition)
+        }
+    }
     LaunchedEffect(gfx, lut, lutStrength, lookShown) { gfx.look = if (lookShown) lut else null; gfx.strength = lutStrength; gfx.applyLook() }
 
     fun startCompare() {
