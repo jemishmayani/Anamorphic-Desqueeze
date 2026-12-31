@@ -113,7 +113,8 @@ class Exporter(private val ctx: Context, private val settings: Settings, private
             ?: search(0.2f, 9.0, real) ?: search(0.05f, 9.0) { w, h -> DeviceCaps.supportsSize(mime, w, h) }
         if (fit != null) {
             val (w, h) = fit
-            return Triple(w, h, if (w == w0 && h == h0) null else "Scaled to ${w}×${h} to fit this phone's encoder (shape kept).")
+            return Triple(w, h, if (w == w0 && h == h0) null else "Scaled to ${w}×${h} to fit this phone's encoder " +
+                (if (kotlin.math.abs(w.toDouble() / h / shape - 1) <= 0.011) "(shape kept)." else "(it takes no size with exactly this shape)."))
         }
         val w = align16(w0 * 0.5f); val h = align16(h0 * 0.5f)
         return Triple(w, h, "This phone's encoder didn't confirm any size for this clip, so ${w}×${h} was tried.")

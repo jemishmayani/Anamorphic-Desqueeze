@@ -92,6 +92,18 @@ class PaspMetaTest {
         assertEquals(7016, ByteBuffer.wrap(m).getInt(at + 11 + 4))
     }
 
+    @Test fun aHalfCopiedFileIsNoticed() {
+        fun boxesOf(d: ByteArray): List<PaspWriter.TopBox> {
+            val f = java.io.File.createTempFile("cut", ".mp4")
+            try { f.writeBytes(d); return java.io.RandomAccessFile(f, "r").use { PaspWriter.topLevel(it.channel) } } finally { f.delete() }
+        }
+        val whole = cat(box("ftyp", ByteArray(8)), box("moov", ByteArray(40)), box("mdat", ByteArray(500)))
+        assertEquals(listOf("ftyp", "moov", "mdat"), boxesOf(whole).map { it.type }); assertTrue(boxesOf(whole).none { it.cut })
+        assertTrue(boxesOf(whole.copyOf(whole.size - 200)).last().cut)
+        // Junk after a complete file isn't a cut-off recording.
+        assertTrue(boxesOf(cat(whole, ByteArray(20) { 7 })).none { it.cut })
+    }
+
     @Test fun squeezeStillTagsVideoWithMetaOff() {
         // No visual sample entry in this minimal header: tagging must refuse rather than write a broken file.
         var failed = false
