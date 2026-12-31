@@ -118,6 +118,7 @@ object VideoProbe {
                 footage.bitDepth, footage.make, footage.logHints, samples)
         } catch (_: Throwable) { } finally { mmr.release() }
 
+        if (fps <= 0f) fps = footage.fps   // Android couldn't open the file at all (FLAC sound on Android 10, for one)
         val w = f?.getInteger(MediaFormat.KEY_WIDTH) ?: footage.width!!
         val h = f?.getInteger(MediaFormat.KEY_HEIGHT) ?: footage.height!!
         val color = listOfNotNull(footage.primariesName, footage.hdr ?: if (transfer != null) "SDR" else null,

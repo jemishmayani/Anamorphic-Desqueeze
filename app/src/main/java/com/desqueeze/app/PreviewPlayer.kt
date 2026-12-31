@@ -232,13 +232,19 @@ fun PreviewPlayer(
     // While it plays, the next picture is always a moment away. Paused, there is only one, and it can get lost while the screen
     // is being set up: the preview then stayed black until Play. So a paused preview asks for its picture again until it's there.
     LaunchedEffect(player, texture, glPath, ready) {
-        if (!glPath || !ready || texture == null) return@LaunchedEffect
-        repeat(5) {
-            delay(600)
+        val tv = texture
+        if (!glPath || !ready || tv == null) return@LaunchedEffect
+        var tries = 0
+        while (tries < 8) {
+            delay(500)
             if (player.playWhenReady) return@LaunchedEffect
-            val r = gfx.renderer ?: return@repeat
-            if (r.hasFrame) { r.redraw(); return@LaunchedEffect }
-            player.seekTo(player.currentPosition)
+            val r = gfx.renderer ?: continue
+            // A look at a few pixels of the view tells whether anything is on it. A picture that really is black costs a few seeks.
+            val px = IntArray(64)
+            val black = runCatching { tv.getBitmap(8, 8)?.let { b -> b.getPixels(px, 0, 8, 0, 0, 8, 8); b.recycle() }; px.all { it and 0xFFFFFF == 0 } }.getOrDefault(false)
+            if (!black) return@LaunchedEffect
+            if (r.hasFrame && tries % 2 == 0) r.redraw() else player.seekTo(player.currentPosition)
+            tries++
         }
     }
     LaunchedEffect(gfx, lut, lutStrength, lookShown) { gfx.look = if (lookShown) lut else null; gfx.strength = lutStrength; gfx.applyLook() }

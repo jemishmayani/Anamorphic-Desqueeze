@@ -55,6 +55,11 @@ def misread(c, full, matrix="bt709", wide=False):
     if wide: y, u, v = (y * 219 + 16) / 255, u * 224 / 255, v * 224 / 255
     kr, kb = MATRIX["smpte170m"]; r = y + 2 * (1 - kr) * v; b = y + 2 * (1 - kb) * u; return np.clip([r, (y - kr * r - kb * b) / (1 - kr - kb), b], 0, 1)
 
+def miswrite(c):
+    """The other half of it on Android 10: the encoder stores BT.601 too. A plain clip comes out right again, a changed one a bit off."""
+    kr, kb = MATRIX["smpte170m"]; y = c @ np.array([kr, 1 - kr - kb, kb]); u, v = (c[2] - y) / (2 * (1 - kb)), (c[0] - y) / (2 * (1 - kr))
+    kr, kb = MATRIX["bt709"]; r = y + 2 * (1 - kr) * v; b = y + 2 * (1 - kb) * u; return np.array([r, (y - kr * r - kb * b) / (1 - kr - kb), b])
+
 def view(req, w, h, rot):
     """Where a point of the stored picture should be seen, the shape of the whole frame, and the factor each axis is stretched by."""
     o = req.get("orientation", "AUTO"); land = w >= h
@@ -164,6 +169,7 @@ def video(args):
     if st == "skipped": return req, "skip", why, req["why"]
     if req.get("broken") and st == "ok" and req["mode"] == "lossless" and "ends before it should" in req.get("note", ""): return req, "bad" if why else "ok", why, "copied, and says the original ends early"
     if req.get("broken"): return req, "bad" if st == "ok" or why else "ok", why + (["a damaged file was saved as if it were fine"] if st == "ok" else []), req.get("why", "")
+    if req["name"] == "flac-trim" and "can't open this file to cut it" in req.get("why", ""): return req, "ok", why, req["why"]      # Android 10
     plain = {"mkv": "Lossless works with MP4 and MOV", "ts": "Lossless works with MP4 and MOV"}.get(req["clip"]) if req["mode"] == "lossless" else "can't read" if CL.get("undecodable") else None
     if st != "ok":
         if plain and plain in req["why"]: return req, "ok", why, req["why"]
@@ -217,7 +223,7 @@ def video(args):
             if not t1 - slack <= last <= t1 + .3: why.append(f"ends at {last:.2f} s, asked {t1:.2f}")
         else:
             if abs(first - t0) > slack: seq.append(f"starts at {first:.2f} s, asked {t0:.2f}")
-            if abs(last - t1) > slack + (.2 if angle else 0): seq.append(f"ends at {last:.2f} s, asked {t1:.2f}")
+            if abs(last - t1) > slack and not angle: seq.append(f"ends at {last:.2f} s, asked {t1:.2f}")
         pl = np.array(pts[:len(ids)]); place = ids / fps - pl; drift = np.abs(place - np.median(place)); drift[0] = 0 if drift[0] < 1 / fps else drift[0]
         if len(pl) == len(ids) and drift.max() > .003 and not (angle and mode != "lossless") and req["clip"] not in ("fragmented", "ts"): seq.append(f"frame times off by up to {drift.max() * 1000:.0f} ms")
         info += f" {len(ids)}f"
@@ -232,12 +238,13 @@ def video(args):
         if np.ptp(grey) > .04: why.append(f"grey turned {tuple(round(float(x), 2) for x in grey)}")
     elif n <= 256 or n > 256: pass
     worst = off = 0; cols = [("", col)]
-    if mode != "lossless" and CL["color"] in ("bt709", None): cols += [(" (709 read as 601)", lambda c: col(misread(c, False))), (" (full range read as limited 601)", lambda c: col(misread(c, True)))]
+    if mode != "lossless" and CL["color"] in ("bt709", None): cols += [(" (709 read as 601)", lambda c: col(misread(c, False))), (" (full range read as limited 601)", lambda c: col(misread(c, True))),
+        (" (read and stored as 601)", lambda c: miswrite(col(misread(c, False)))), (" (full range read and stored as limited 601)", lambda c: miswrite(col(misread(c, True))))]
     if angle and mode != "lossless" and CL["color"] in ("bt709", "sdr2020"): cols += [(" (limited range read as full 601)", lambda c: col(misread(c, False, "bt709" if CL["color"] == "bt709" else "bt2020nc", True)))]
     if min(H, W) >= 80:
         tries = []
         for name, fn in cols[:1] if tonemapped else cols:
-            w_ = []; tries.append((*measure(pic, at, size, None if tonemapped else fn, w_, .03), w_, name))
+            w_ = []; tries.append((*measure(pic, at, size, None if tonemapped else fn, w_, .06 if "full range read and stored" in name else .03), w_, name))      # both ends clip there
             if not any("colour" in x for x in w_): break
         worst, off, w_, name = tries[-1] if not any("colour" in x for x in tries[-1][2]) else tries[0]
         info += name

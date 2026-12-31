@@ -29,7 +29,8 @@ object LosslessTrim {
         val video = MediaExtractor(); val audio = MediaExtractor()
         var muxer: MediaMuxer? = null; var pcm: PcmToAac? = null
         try {
-            video.setDataSource(ctx, src, null); audio.setDataSource(ctx, src, null)
+            try { video.setDataSource(ctx, src, null); audio.setDataSource(ctx, src, null) } catch (e: java.io.IOException) {
+                throw java.io.IOException("Android can't open this file to cut it, so only Lossless without a trim works for it on this phone.", e) }
             var vTrack = -1; var aTrack = -1; var videos = 0; var audios = 0; var others = 0
             for (i in 0 until video.trackCount) {
                 val m = video.getTrackFormat(i).getString(MediaFormat.KEY_MIME)
