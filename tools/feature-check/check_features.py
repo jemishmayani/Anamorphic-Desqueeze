@@ -215,7 +215,10 @@ def video(args):
         steps = np.diff(ids)
         seq = why if not blind else []
         odd = int((steps != 1).sum())
-        if angle and mode != "lossless" and 0 < odd <= 20: info += f" ({odd} frames misdrawn by this emulator)"      # different ones each time, and none on the others
+        # Only the video library's own path: there the encoder takes in pictures this emulator hasn't finished. (Traced in the app's
+        # own 10-bit pipeline: it drew every frame right, and waiting for the graphics cured it. That one gets no allowance.)
+        loose = angle and mode != "lossless" and "10" not in v["pix_fmt"]
+        if loose and 0 < odd <= 20: info += f" ({odd} frames taken in unfinished on this emulator)"
         elif odd: seq.append(f"frames out of order or missing near {np.flatnonzero(steps != 1)[:5].tolist()} ({(steps > 1).sum()} gaps, {(steps < 1).sum()} repeats)")
         first, last = ids[0] / fps, (ids[-1] + 1) / fps; slack = 1.01 / fps
         if mode == "lossless" and "trim" in req:
@@ -223,9 +226,9 @@ def video(args):
             if not t1 - slack <= last <= t1 + .3: why.append(f"ends at {last:.2f} s, asked {t1:.2f}")
         else:
             if abs(first - t0) > slack: seq.append(f"starts at {first:.2f} s, asked {t0:.2f}")
-            if abs(last - t1) > slack and not angle: seq.append(f"ends at {last:.2f} s, asked {t1:.2f}")
+            if abs(last - t1) > slack and not loose: seq.append(f"ends at {last:.2f} s, asked {t1:.2f}")
         pl = np.array(pts[:len(ids)]); place = ids / fps - pl; drift = np.abs(place - np.median(place)); drift[0] = 0 if drift[0] < 1 / fps else drift[0]
-        if len(pl) == len(ids) and drift.max() > .003 and not (angle and mode != "lossless") and req["clip"] not in ("fragmented", "ts"): seq.append(f"frame times off by up to {drift.max() * 1000:.0f} ms")
+        if len(pl) == len(ids) and drift.max() > .003 and not loose and req["clip"] not in ("fragmented", "ts"): seq.append(f"frame times off by up to {drift.max() * 1000:.0f} ms")
         info += f" {len(ids)}f"
     elif "trim" not in req and len(y) != n: why.append(f"{len(y)} frames, clip has {n}")
     k = len(y) // 2

@@ -267,6 +267,9 @@ class TenBitPipeline(private val ctx: Context) {
                         tex.updateTexImage()
                         val m = FloatArray(16); tex.getTransformMatrix(m)
                         gl.drawFrame(m, spec)
+                        // Done before the encoder may look: where the driver doesn't make it wait, it took in half-drawn or old
+                        // pictures. (On the test phone that spoiled up to a third of the frames; with this, none.)
+                        GLES30.glFinish()
                         egl.present((t - startUs) * 1000)
                         drainEncoder(false)
                         onProgress(((t - startUs) * 100 / durUs).toInt().coerceIn(0, 99))
