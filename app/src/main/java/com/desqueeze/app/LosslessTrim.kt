@@ -40,7 +40,7 @@ object LosslessTrim {
                     else -> others++
                 }
             }
-            require(vTrack >= 0) { "No video track to trim." }
+            require(vTrack >= 0) { "This phone can't read this clip's video format, so it can't cut it. Lossless without a trim works." }
             muxer = MediaMuxer(out.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             if (rotation != 0) muxer.setOrientationHint(rotation)
             video.selectTrack(vTrack)
